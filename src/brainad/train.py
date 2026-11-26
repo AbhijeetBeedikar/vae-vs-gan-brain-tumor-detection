@@ -3,6 +3,13 @@
 All models train only on *healthy* IXI slices. The IXI validation split is
 used to keep the checkpoint with the lowest reconstruction error, so no
 tumour data influences training.
+
+Resuming: after every epoch the full training state (weights, optimisers,
+random-number generators, history, best score) is written to
+``run_dir/last.pt``. If a run is interrupted (e.g. a Google Colab session
+disconnects), starting the same command again continues from the last finished
+epoch instead of from scratch. The same mechanism extends a finished run: rerun
+it with more epochs and training continues where it stopped.
 """
 
 from __future__ import annotations
@@ -20,10 +27,18 @@ from .visualize import save_reconstruction_grid, save_sample_grid
 
 @torch.no_grad()
 def reconstruct_all(model, images: torch.Tensor, batch_size: int = 256, device="cpu") -> torch.Tensor:
-    """Reconstruct a whole tensor of images in batches (model in eval mode)."""
+    """Reconstruct a whole tensor of images in batches (model in eval mode).
+
+    Results are written into one preallocated tensor (rather than a list that is
+    concatenated at the end), so only one full-size copy exists at a time.
+    """
     model.eval()
-    outs = [model.reconstruct(b.to(device)).cpu() for b in iterate_batches(images, batch_size, shuffle=False)]
-    return torch.cat(outs)
+    out = torch.empty_like(images)
+    i = 0
+    for b in iterate_batches(images, batch_size, shuffle=False):
+        out[i:i + len(b)] = model.reconstruct(b.to(device)).cpu()
+        i += len(b)
+    return out
 
 
 def validation_error(model, images: torch.Tensor, device) -> float:
@@ -42,14 +57,59 @@ def _average(logs: list[dict]) -> dict:
     return {k: sum(d[k] for d in logs) / len(logs) for k in logs[0]}
 
 
+# ---------------------------------------------------------------------------
+# Resumable training state
+# ---------------------------------------------------------------------------
+
+def _save_state(run_dir: Path, model, optimizers: dict, gen: torch.Generator, **progress) -> None:
+    """Write everything needed to continue training to ``run_dir/last.pt``.
+
+    It is written to a temporary file first and then renamed, so an
+    interruption during the write never leaves a corrupt ``last.pt``.
+    """
+    state = {
+        "model": model.state_dict(),
+        "optimizers": {k: o.state_dict() for k, o in optimizers.items()},
+        "generator": gen.get_state(),           # the batch-shuffling RNG
+        "torch_rng": torch.get_rng_state(),     # e.g. VAE noise, GAN latent samples
+        "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+        **progress,                             # epoch, stage, best, history, ...
+    }
+    tmp = run_dir / "last.pt.tmp"
+    torch.save(state, tmp)
+    tmp.replace(run_dir / "last.pt")
+
+
+def _load_state(run_dir: Path, model, optimizers: dict, gen: torch.Generator, device) -> dict | None:
+    """Restore ``run_dir/last.pt`` if it exists; returns the saved progress dict (or None)."""
+    path = run_dir / "last.pt"
+    if not path.exists():
+        return None
+    state = torch.load(path, map_location=device, weights_only=False)
+    model.load_state_dict(state["model"])
+    for k, o in optimizers.items():
+        if k in state["optimizers"]:
+            o.load_state_dict(state["optimizers"][k])
+    gen.set_state(state["generator"])
+    torch.set_rng_state(state["torch_rng"])
+    if state["cuda_rng"] is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state["cuda_rng"])
+    print(f"Resuming from {path} (stage={state.get('stage', 'train')}, epoch={state['epoch']})", flush=True)
+    return state
+
+
 def train_autoencoder(model, cfg: dict, train: SliceSet, val: SliceSet, run_dir: Path, device) -> list:
     """Standard training loop for the AE and the VAE."""
     tc = cfg["training"]
     opt = torch.optim.Adam(model.parameters(), lr=tc["lr"])
     gen = torch.Generator().manual_seed(cfg["seed"])
-    history, best, start = [], float("inf"), time.time()
+    history, best, start, first_epoch = [], float("inf"), time.time(), 1
 
-    for epoch in range(1, tc["epochs"] + 1):
+    state = _load_state(run_dir, model, {"opt": opt}, gen, device)
+    if state is not None:
+        history, best, first_epoch = state["history"], state["best"], state["epoch"] + 1
+
+    for epoch in range(first_epoch, tc["epochs"] + 1):
         model.train()
         logs = []
         for x in iterate_batches(train.image, tc["batch_size"], shuffle=True, hflip=tc["hflip"], generator=gen):
@@ -64,6 +124,7 @@ def train_autoencoder(model, cfg: dict, train: SliceSet, val: SliceSet, run_dir:
         if val_mse < best:  # keep the checkpoint that reconstructs healthy brains best
             best = val_mse
             torch.save({"state_dict": model.state_dict(), "config": cfg, "epoch": epoch}, run_dir / "model.pt")
+        _save_state(run_dir, model, {"opt": opt}, gen, epoch=epoch, best=best, history=history)
     return history
 
 
@@ -73,11 +134,25 @@ def train_fanogan(model, cfg: dict, train: SliceSet, val: SliceSet, run_dir: Pat
     gen = torch.Generator().manual_seed(cfg["seed"])
     history, start = [], time.time()
 
-    # ---------------- Stage 1: WGAN-GP ----------------
     opt_g = torch.optim.Adam(model.generator.parameters(), lr=tc["gan_lr"], betas=tuple(tc["gan_betas"]))
     opt_d = torch.optim.Adam(model.critic.parameters(), lr=tc["gan_lr"], betas=tuple(tc["gan_betas"]))
-    step = 0
-    for epoch in range(1, tc["gan_epochs"] + 1):
+    opt_e = torch.optim.Adam(model.encoder.parameters(), lr=tc["lr"])
+    optimizers = {"g": opt_g, "d": opt_d, "e": opt_e}
+
+    # Where to (re)start. The saved state records which stage it was in; once
+    # the encoder stage has begun, the GAN is frozen and is not trained again.
+    step, best, gan_start, enc_start = 0, float("inf"), 1, 1
+    state = _load_state(run_dir, model, optimizers, gen, device)
+    if state is not None:
+        history, step, best = state["history"], state["step"], state["best"]
+        if state["stage"] == "gan":
+            gan_start = state["epoch"] + 1
+        else:
+            gan_start, enc_start = tc["gan_epochs"] + 1, state["epoch"] + 1
+    in_encoder_stage = state is not None and state["stage"] == "encoder"
+
+    # ---------------- Stage 1: WGAN-GP ----------------
+    for epoch in range(gan_start, tc["gan_epochs"] + 1):
         model.generator.train()
         model.critic.train()
         d_logs, g_logs = [], []
@@ -98,18 +173,19 @@ def train_fanogan(model, cfg: dict, train: SliceSet, val: SliceSet, run_dir: Pat
                 opt_g.step()
                 g_logs.append(info)
         _log(history, {"stage": "gan", "epoch": epoch, **_average(d_logs), **_average(g_logs)}, start)
+        _save_state(run_dir, model, optimizers, gen, stage="gan", epoch=epoch, step=step, best=best, history=history)
 
-    model.generator.eval()
-    with torch.no_grad():
-        save_sample_grid(model.generator(model.sample_z(32, device)).cpu(), run_dir / "gan_samples.png")
+    if not in_encoder_stage:  # GAN just finished: save a grid of generated samples
+        model.generator.eval()
+        with torch.no_grad():
+            save_sample_grid(model.generator(model.sample_z(32, device)).cpu(), run_dir / "gan_samples.png")
 
     # ---------------- Stage 2: izi_f encoder (G and D frozen) ----------------
     for p in list(model.generator.parameters()) + list(model.critic.parameters()):
         p.requires_grad_(False)
+    model.generator.eval()
     model.critic.eval()
-    opt_e = torch.optim.Adam(model.encoder.parameters(), lr=tc["lr"])
-    best = float("inf")
-    for epoch in range(1, tc["encoder_epochs"] + 1):
+    for epoch in range(enc_start, tc["encoder_epochs"] + 1):
         model.encoder.train()
         logs = []
         for x in iterate_batches(train.image, tc["batch_size"], shuffle=True, hflip=tc["hflip"], generator=gen):
@@ -123,6 +199,7 @@ def train_fanogan(model, cfg: dict, train: SliceSet, val: SliceSet, run_dir: Pat
         if val_mse < best:
             best = val_mse
             torch.save({"state_dict": model.state_dict(), "config": cfg, "epoch": epoch}, run_dir / "model.pt")
+        _save_state(run_dir, model, optimizers, gen, stage="encoder", epoch=epoch, step=step, best=best, history=history)
     return history
 
 

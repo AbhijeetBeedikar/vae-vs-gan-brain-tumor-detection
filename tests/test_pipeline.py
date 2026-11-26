@@ -74,3 +74,26 @@ def test_intensity_baseline_detects_bright_blobs(tiny_cfg, tmp_path):
     results = evaluate_model(IntensityBaseline(), cfg, "intensity", tmp_path / "results" / "intensity")
     # Synthetic tumours are much brighter than the background tissue.
     assert results["positive"]["pixel_auroc"] > 0.95
+
+
+@pytest.mark.parametrize("model_name", ["vae", "fanogan"])
+def test_resume_continues_from_last_epoch(model_name, tiny_cfg, tmp_path):
+    """A rerun with more epochs continues from last.pt instead of starting over
+    (this is what makes interrupted Colab runs resumable)."""
+    from brainad.utils import load_json
+
+    cfg = load_config(f"configs/{model_name}.yaml", tiny_cfg)
+    train, val = load_split(cfg, "ixi_train"), load_split(cfg, "ixi_val")
+    run_dir = tmp_path / "runs" / model_name
+    train_model(cfg, train, val, run_dir)
+    assert (run_dir / "last.pt").exists()
+
+    # "Resume" with one more epoch: only the new epoch is trained.
+    more = {"training": {"epochs": 2, "encoder_epochs": 2}}
+    cfg2 = load_config(f"configs/{model_name}.yaml", {**tiny_cfg, **{"training": {**tiny_cfg["training"], **more["training"]}}})
+    train_model(cfg2, train, val, run_dir)
+    history = load_json(run_dir / "history.json")
+    if model_name == "fanogan":
+        assert [(h["stage"], h["epoch"]) for h in history] == [("gan", 1), ("encoder", 1), ("encoder", 2)]
+    else:
+        assert [h["epoch"] for h in history] == [1, 2]

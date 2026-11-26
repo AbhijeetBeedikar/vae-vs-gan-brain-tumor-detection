@@ -3,7 +3,7 @@
 # and override only what they need, so the preprocessing, data split and
 # anomaly-map post-processing are identical across models.
 
-seed: 42
+seed: 42   # training seed (weights, shuffling, noise); override with train.py --seed
 
 paths:
   raw_dir: data/raw              # downloaded .tar archives
@@ -22,6 +22,7 @@ preprocessing:
   num_workers: 6           # parallel processes for preprocessing
 
 splits:
+  seed: 42                        # fixed split seed, independent of the training seed above
   ixi_fractions: [0.8, 0.1, 0.1]  # train / val / healthy-test, split by subject
   msd_val_fraction: 0.1           # small labelled subset used ONLY to pick the threshold
 

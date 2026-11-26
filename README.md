@@ -78,7 +78,10 @@ scripts/
   preprocess.py     3D scans -> registered, normalised 2D slices (parallel)
   train.py          train one model on healthy IXI slices
   evaluate.py       metrics, tables and figures for trained models
+  aggregate_seeds.py  combine several training seeds: mean ± sd, CIs, paired tests
   run_all.sh        the full pipeline end to end
+notebooks/
+  colab_final.ipynb 128x128, more epochs, several seeds on a Colab GPU; exports results
 src/brainad/
   template.py       synthetic T2 MNI152 template + brain mask
   registration.py   affine registration in PyTorch
@@ -123,6 +126,13 @@ because the native build has no oneDNN kernels.
 
 Any config value can be overridden from the command line, e.g.
 `--set data.image_size=128 training.epochs=60`.
+
+**Final experiments on a GPU (Google Colab):**
+[notebooks/colab_final.ipynb](notebooks/colab_final.ipynb) trains all models
+at 128×128 with more epochs and several seeds (`train.py --seed N`). It saves
+everything to Google Drive, resumes after disconnects, combines the seeds with
+`scripts/aggregate_seeds.py` and downloads a results zip. See Step 12 of
+[docs/REPRODUCING.md](docs/REPRODUCING.md).
 
 ## Data
 

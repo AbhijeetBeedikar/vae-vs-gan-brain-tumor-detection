@@ -25,6 +25,7 @@ class SliceSet:
     """A set of 2D slices kept in memory as tensors.
 
     image/brain/label have shape (N, 1, H, W); subject and z have shape (N,).
+    image is float32 in [0, 1]; brain and label are bool masks.
     """
 
     image: torch.Tensor
@@ -39,11 +40,18 @@ class SliceSet:
 
 
 def _downsample(x: np.ndarray, size: int, binary: bool) -> torch.Tensor:
-    """(N, S, S) array -> (N, 1, size, size) tensor via area averaging."""
+    """(N, S, S) array -> (N, 1, size, size) tensor via area averaging.
+
+    Images come back as float32. Masks (``binary=True``) come back as bool,
+    which needs a quarter of the memory of float32 (this matters at 128x128,
+    where the MSD test masks would otherwise take 3.3 GB).
+    """
+    if binary and x.shape[-1] == size:  # already the right size: no resampling needed
+        return torch.from_numpy(np.ascontiguousarray(x, dtype=bool))[:, None]
     t = torch.from_numpy(x.astype(np.float32))[:, None]
     if t.shape[-1] != size:
         t = F.interpolate(t, size=(size, size), mode="area")
-    return (t > 0.5).float() if binary else t
+    return t > 0.5 if binary else t
 
 
 def load_slices(npz_path: str | Path, image_size: int, subjects: list[str] | None = None) -> SliceSet:
@@ -61,7 +69,7 @@ def load_slices(npz_path: str | Path, image_size: int, subjects: list[str] | Non
 
     image = _downsample(d["image"][keep], image_size, binary=False)
     brain = _downsample(d["brain"][keep], image_size, binary=True)
-    label = _downsample(d["label"][keep], image_size, binary=True) * brain
+    label = _downsample(d["label"][keep], image_size, binary=True) & brain
     image = image * brain  # resized pixels at the edge must not leak outside the mask
     return SliceSet(image, brain, label, d["subject"][keep], d["z"][keep], names)
 
@@ -76,7 +84,9 @@ def make_splits(processed_dir: str | Path, cfg: dict) -> dict:
     if path.exists():
         return load_json(path)
 
-    rng = np.random.default_rng(cfg["seed"])
+    # The split has its own seed, so training with different seeds (--seed)
+    # never changes which subjects are in train / validation / test.
+    rng = np.random.default_rng(cfg["splits"].get("seed", 42))
 
     ixi = sorted(np.load(Path(processed_dir) / "ixi.npz")["subjects"].tolist())
     rng.shuffle(ixi)

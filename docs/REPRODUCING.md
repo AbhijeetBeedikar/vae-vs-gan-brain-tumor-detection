@@ -467,6 +467,87 @@ in parallel.
 
 ---
 
+## Step 12. Final experiments on Google Colab (GPU, 128×128, several seeds)
+
+The midway results were trained once each (seed 42) at 64×64 on a laptop CPU.
+The final setting from the proposal is 128×128, with more epochs and several
+seeds so that differences between models can be tested. That is about 4× more
+compute per epoch, so it runs on a Colab GPU instead.
+[`notebooks/colab_final.ipynb`](../notebooks/colab_final.ipynb) does all of it.
+
+**What was added for this**
+
+| Piece | What it does |
+|---|---|
+| `train.py --seed N` | trains with training seed N and writes to `runs/<model>_<size>_sN/`, so seeds never overwrite each other. The data split does **not** change with the seed: it is fixed by `splits.json` (and `splits.seed` in `configs/base.yaml`). |
+| Resumable training | after every epoch the full training state is saved to `<run>/last.pt`. Rerunning the same command after a disconnect continues from the last finished epoch. Rerunning with more epochs extends a finished run. |
+| `evaluate.py --results-dir DIR --skip-existing` | writes each run's results to `DIR/<run name>/`, and skips runs already evaluated. |
+| `scripts/aggregate_seeds.py` | combines the seeds: mean ± sd across seeds for every metric, subject Dice with a bootstrap 95% CI over test subjects, paired Wilcoxon tests between models, and figures. |
+
+**Steps**
+
+1. **Upload the preprocessed data to Google Drive** (one time, about 3.8 GB).
+   Put `data/processed/ixi.npz`, `msd.npz` and `splits.json` into a Drive
+   folder `MyDrive/brainad/processed/`. Uploading `splits.json` keeps exactly the
+   same train/validation/test subjects as the midway results. (If you have no
+   local copy, the notebook can download and preprocess on Colab with
+   `BUILD_FROM_SCRATCH = True`. This takes several hours, because preprocessing
+   runs on Colab's 2 CPU cores.)
+2. **Open the notebook in Colab:** <https://colab.research.google.com/github/AbhijeetBeedikar/vae-vs-gan-brain-tumor-detection/blob/main/notebooks/colab_final.ipynb>
+   (or *File → Open notebook → GitHub* and paste the repository URL).
+3. **Choose a GPU:** *Runtime → Change runtime type → T4 GPU* (L4 or A100 with
+   Colab Pro are faster).
+4. **Check the settings cell.** Defaults: `IMAGE_SIZE = 128`,
+   `SEEDS = [42, 43, 44]`, AE/VAE 100 epochs, f-AnoGAN 100 GAN + 50 encoder
+   epochs. Set `QUICK_TEST = True` first to run 1 epoch of everything (a few
+   minutes) and confirm the notebook works end to end.
+5. **Run all** (*Runtime → Run all*). For each seed it trains AE, VAE and
+   f-AnoGAN, evaluating each run as soon as it finishes. It then evaluates the
+   intensity baseline and combines the seeds. Each epoch prints a line with the
+   elapsed minutes; after a few epochs, multiply to estimate the total.
+6. **If Colab disconnects**, reconnect and *Run all* again. Everything lives in
+   `MyDrive/brainad/experiments/final_128/` (`runs/` for checkpoints and logs,
+   `results/` for metrics). Finished runs are skipped and an interrupted run
+   resumes from its last epoch.
+7. **Export:** the last cell downloads `final_128_results.zip` (a copy also
+   stays on Drive). It contains the metrics, per-subject CSVs, tables, figures
+   and training logs. Set `INCLUDE_CHECKPOINTS_IN_ZIP = True` to include the
+   `model.pt` files too.
+8. **Bring the results into the repository** (on your computer):
+
+```bash
+unzip final_128_results.zip -d final_128_tmp
+mkdir -p results/final_128
+cp -r final_128_tmp/results/* results/final_128/
+git add results/final_128
+git commit -m "Add final 128x128 multi-seed results"
+```
+
+**What you get** (in `results/final_128/`):
+
+* `summary_seeds.md` / `summary_seeds.csv`: every metric as mean ± sd over
+  seeds, for both residual types.
+* Subject Dice averaged over seeds with a 95% bootstrap CI, and the share of
+  subjects with Dice < 0.2 (in `summary_seeds.md`).
+* `model_comparisons.csv`: paired Wilcoxon tests on per-subject Dice for every
+  pair of models (with 4 models, use 0.05 / 6 ≈ 0.008 for Bonferroni).
+* `metrics_bar_seeds.png` (error bars = sd over seeds), `comparison.png`,
+  `training_curves.png`.
+* One folder per run (`vae_128_s43/`, …) with `metrics.json`,
+  `per_subject.csv` and example maps.
+
+The same scripts also work locally, e.g. for a 64×64 seed study on CPU:
+
+```bash
+for s in 42 43 44; do
+  python scripts/train.py --config configs/vae.yaml --seed $s
+  python scripts/evaluate.py --runs runs/vae_64_s$s --results-dir results/seeds_64
+done
+python scripts/aggregate_seeds.py --results-dir results/seeds_64 --size 64 --runs-dir runs
+```
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |
@@ -477,6 +558,10 @@ in parallel.
 | Some scans have NCC near 0 | registration failed. Make sure you have the grid-search version (commit "Make registration robust…"). Plot the slices to confirm. |
 | Training is very slow on Windows ARM | use the x64 Python and PyTorch build (Step 2), and give parallel runs 4 threads each |
 | Out of memory during training or evaluation | close other programs, or train the models one at a time |
+| Colab: `Missing in .../processed` | upload `ixi.npz`, `msd.npz` and `splits.json` to `MyDrive/brainad/processed/` (Step 12) |
+| Colab: "session crashed after using all available RAM" | evaluation at 128×128 peaks at about 11–12 GB, and standard Colab has about 12.7 GB. Close other notebooks, or use a High-RAM runtime (Colab Pro), then *Run all* again. Finished training is kept. |
+| Colab session disconnected mid-run | reconnect and *Run all* again; training resumes from `last.pt` |
+| Colab: a run was extended but results look old | the notebook re-evaluates every run it trains; to force it, delete that run's folder in `results/` |
 | LaTeX build hangs with no error | MiKTeX is waiting on a package-install prompt. Use `--enable-installer` (Step 10). |
 | `latexmk` says "Nothing to do" after a failed build | delete `midway_report.aux`, `.fdb_latexmk` and `.log`, then rebuild |
 | Git warns "CRLF will be replaced by LF" | harmless. `.gitattributes` stores text files with LF line endings. |

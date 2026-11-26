@@ -60,14 +60,25 @@ def _maps(data: SliceSet, recon: torch.Tensor, ac: dict, residual: str):
     return anomaly_maps(data.image, recon, data.brain, residual, ac["smoothing_sigma"], ac["mask_erosion"])
 
 
-def score_residual(cfg: dict, residual: str, sets: dict, recons: dict) -> tuple[dict, dict, list]:
-    """All metrics for one residual type. Returns (metrics, test outputs, per-subject rows)."""
+def score_residual(cfg: dict, residual: str, sets: dict, recons: dict,
+                   keep_idx: np.ndarray) -> tuple[dict, dict, list]:
+    """All metrics for one residual type.
+
+    Returns (metrics, test outputs, per-subject rows). The test outputs (anomaly
+    map and prediction) are returned only for the MSD test slices ``keep_idx``
+    used in the example figures, so the full-size maps can be freed.
+    """
     ac = cfg["anomaly"]
+
+    # Pixel selections such as map[inside] are done on NumPy views (.numpy()
+    # shares memory with the tensor). PyTorch indexing with a 4-D boolean mask
+    # first builds an int64 index of every selected pixel (~6 GB for the MSD
+    # test set at 128x128); NumPy copies the same values without it.
 
     # --- 1. threshold on MSD validation subset ------------------------------
     val_map, val_mask = _maps(sets["msd_val"], recons["msd_val"], ac, residual)
-    inside = val_mask.bool()
-    threshold, val_dice = best_dice_threshold(val_map[inside].numpy(), sets["msd_val"].label.bool()[inside].numpy())
+    inside = val_mask.numpy()
+    threshold, val_dice = best_dice_threshold(val_map.numpy()[inside], sets["msd_val"].label.numpy()[inside])
 
     # --- 2. MSD test -----------------------------------------------------------
     test = sets["msd_test"]
@@ -76,7 +87,8 @@ def score_residual(cfg: dict, residual: str, sets: dict, recons: dict) -> tuple[
     pred = (test_map >= threshold) & inside
     label = test.label.bool() & inside
 
-    pix_auroc, pix_auprc = pixel_auroc_auprc(test_map[inside].numpy(), label[inside].numpy(), seed=cfg["seed"])
+    inside_np = inside.numpy()
+    pix_auroc, pix_auprc = pixel_auroc_auprc(test_map.numpy()[inside_np], label.numpy()[inside_np], seed=cfg["seed"])
 
     s_scores = slice_scores(test_map, test_mask, ac["top_percent"]).numpy()
     has_tumour = label.sum(dim=(1, 2, 3)).numpy() >= ac["min_tumor_pixels"]
@@ -112,11 +124,11 @@ def score_residual(cfg: dict, residual: str, sets: dict, recons: dict) -> tuple[
         "pixel_auprc": pix_auprc,
         "slice_auroc_msd": slice_auroc(s_scores, has_tumour),
         "slice_auroc_vs_healthy": tumour_vs_healthy,
-        "healthy_fpr": false_positive_rate(h_pred[h_inside].numpy()),
+        "healthy_fpr": false_positive_rate(h_pred.numpy()[h_inside.numpy()]),
         "healthy_slices_flagged": float((h_pred.sum(dim=(1, 2, 3)) >= ac["min_tumor_pixels"]).float().mean()),
-        "tumour_prevalence": float(label[inside].float().mean()),
+        "tumour_prevalence": float(label.numpy()[inside_np].mean()),
     }
-    outputs = {"map": test_map, "pred": pred}
+    outputs = {"map": test_map[keep_idx].clone(), "pred": pred[keep_idx].clone()}
     return metrics, outputs, rows
 
 
@@ -131,9 +143,14 @@ def evaluate_model(model, cfg: dict, name: str, out_dir: str | Path, device="cpu
     results = {"model": name, "image_size": cfg["data"]["image_size"], "main_residual": cfg["anomaly"]["residual"],
                "n_slices": {s: len(d) for s, d in sets.items()},
                "n_subjects": {s: int(len(np.unique(d.subject))) for s, d in sets.items()}}
+    # Example slices for the figures: chosen up front (same slices for every
+    # model) so that only these slices of the anomaly maps need to be kept.
+    test = sets["msd_test"]
+    idx = example_indices(test)
+
     main_outputs, main_rows = None, None
     for residual in ("positive", "abs"):
-        metrics, outputs, rows = score_residual(cfg, residual, sets, recons)
+        metrics, outputs, rows = score_residual(cfg, residual, sets, recons, idx)
         results[residual] = metrics
         if residual == cfg["anomaly"]["residual"]:
             main_outputs, main_rows = outputs, rows
@@ -146,14 +163,12 @@ def evaluate_model(model, cfg: dict, name: str, out_dir: str | Path, device="cpu
         writer.writerows(main_rows)
 
     # Qualitative examples (same slices for every model) for figures and the comparison panel.
-    test = sets["msd_test"]
-    idx = example_indices(test)
     examples = {
         "image": test.image[idx, 0].numpy(),
         "recon": recons["msd_test"][idx, 0].numpy(),
-        "map": main_outputs["map"][idx, 0].numpy(),
-        "pred": main_outputs["pred"][idx, 0].numpy(),
-        "label": test.label[idx, 0].numpy(),
+        "map": main_outputs["map"][:, 0].numpy(),
+        "pred": main_outputs["pred"][:, 0].numpy(),
+        "label": test.label[idx, 0].float().numpy(),
     }
     np.savez_compressed(out_dir / "examples.npz", **examples)
     save_example_panel(examples, out_dir / "examples.png", title=name)
