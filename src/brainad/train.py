@@ -80,12 +80,20 @@ def _save_state(run_dir: Path, model, optimizers: dict, gen: torch.Generator, **
     tmp.replace(run_dir / "last.pt")
 
 
-def _load_state(run_dir: Path, model, optimizers: dict, gen: torch.Generator, device) -> dict | None:
-    """Restore ``run_dir/last.pt`` if it exists; returns the saved progress dict (or None)."""
+def _load_state(run_dir: Path, model, optimizers: dict, gen: torch.Generator) -> dict | None:
+    """Restore ``run_dir/last.pt`` if it exists; returns the saved progress dict (or None).
+
+    The checkpoint is always loaded onto the CPU, whatever device training runs
+    on. ``load_state_dict`` copies the weights and optimiser state to the
+    device of the model's parameters, while the random-number-generator states
+    must stay CPU byte tensors: loading with ``map_location="cuda"`` moved them
+    to the GPU and ``Generator.set_state`` then failed with
+    "RNG state must be a torch.ByteTensor", so no run could resume on a GPU.
+    """
     path = run_dir / "last.pt"
     if not path.exists():
         return None
-    state = torch.load(path, map_location=device, weights_only=False)
+    state = torch.load(path, map_location="cpu", weights_only=False)
     model.load_state_dict(state["model"])
     for k, o in optimizers.items():
         if k in state["optimizers"]:
@@ -105,7 +113,7 @@ def train_autoencoder(model, cfg: dict, train: SliceSet, val: SliceSet, run_dir:
     gen = torch.Generator().manual_seed(cfg["seed"])
     history, best, start, first_epoch = [], float("inf"), time.time(), 1
 
-    state = _load_state(run_dir, model, {"opt": opt}, gen, device)
+    state = _load_state(run_dir, model, {"opt": opt}, gen)
     if state is not None:
         history, best, first_epoch = state["history"], state["best"], state["epoch"] + 1
 
@@ -142,7 +150,7 @@ def train_fanogan(model, cfg: dict, train: SliceSet, val: SliceSet, run_dir: Pat
     # Where to (re)start. The saved state records which stage it was in; once
     # the encoder stage has begun, the GAN is frozen and is not trained again.
     step, best, gan_start, enc_start = 0, float("inf"), 1, 1
-    state = _load_state(run_dir, model, optimizers, gen, device)
+    state = _load_state(run_dir, model, optimizers, gen)
     if state is not None:
         history, step, best = state["history"], state["step"], state["best"]
         if state["stage"] == "gan":

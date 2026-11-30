@@ -6,8 +6,11 @@ pieces (splits, training, anomaly maps, metrics, figures) fit together
 without needing the real datasets.
 """
 
+import copy
+
 import numpy as np
 import pytest
+import torch
 
 from brainad.config import load_config
 from brainad.data import load_split
@@ -97,3 +100,169 @@ def test_resume_continues_from_last_epoch(model_name, tiny_cfg, tmp_path):
         assert [(h["stage"], h["epoch"]) for h in history] == [("gan", 1), ("encoder", 1), ("encoder", 2)]
     else:
         assert [h["epoch"] for h in history] == [1, 2]
+
+
+# ---------------------------------------------------------------------------
+# Resuming restores the complete training state
+# ---------------------------------------------------------------------------
+
+class _Interrupted(Exception):
+    """Stands in for a lost session: raised straight after a checkpoint is written."""
+
+
+def _interrupt_after(monkeypatch, stage: str, epoch: int) -> None:
+    """Make training stop right after last.pt has been saved for (stage, epoch)."""
+    import brainad.train as T
+
+    original = T._save_state
+
+    def save_then_stop(run_dir, model, optimizers, gen, **progress):
+        original(run_dir, model, optimizers, gen, **progress)
+        if (progress.get("stage", "train"), progress["epoch"]) == (stage, epoch):
+            raise _Interrupted
+
+    monkeypatch.setattr(T, "_save_state", save_then_stop)
+
+
+def _record_restored_state(monkeypatch) -> dict:
+    """Capture what _load_state actually puts back into the model, optimisers and RNGs."""
+    import brainad.train as T
+
+    original = T._load_state
+    captured: dict = {}
+
+    def load_and_record(run_dir, model, optimizers, gen):
+        state = original(run_dir, model, optimizers, gen)
+        if state is not None:
+            # Deep copies: state_dict() tensors and the history list keep changing as training continues.
+            captured.update(copy.deepcopy(dict(
+                model=model.state_dict(),
+                optimizers={k: o.state_dict() for k, o in optimizers.items()},
+                generator=gen.get_state(),
+                torch_rng=torch.get_rng_state(),
+                cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+                **{k: state[k] for k in ("epoch", "best", "history", "stage", "step") if k in state},
+                device=next(model.parameters()).device.type,
+            )))
+        return state
+
+    monkeypatch.setattr(T, "_load_state", load_and_record)
+    return captured
+
+
+def _assert_same(a, b, where: str = "state", drop=("minutes",)) -> None:
+    """Exact recursive equality of nested dicts/lists/tensors (tensors compared on the CPU).
+
+    ``minutes`` (wall-clock time in the history) is the only field allowed to differ.
+    """
+    if isinstance(a, torch.Tensor) or isinstance(b, torch.Tensor):
+        assert isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor), where
+        assert a.dtype == b.dtype and a.shape == b.shape, where
+        assert torch.equal(a.detach().cpu(), b.detach().cpu()), where
+    elif isinstance(a, dict):
+        keys = set(a) - set(drop)
+        assert keys == set(b) - set(drop), f"{where}: keys differ: {sorted(keys ^ (set(b) - set(drop)))}"
+        for k in keys:
+            _assert_same(a[k], b[k], f"{where}.{k}", drop)
+    elif isinstance(a, (list, tuple)):
+        assert len(a) == len(b), where
+        for i, (x, y) in enumerate(zip(a, b)):
+            _assert_same(x, y, f"{where}[{i}]", drop)
+    else:
+        assert a == b, f"{where}: {a!r} != {b!r}"
+
+
+def _checkpoint(run_dir):
+    return torch.load(run_dir / "last.pt", map_location="cpu", weights_only=False)
+
+
+def _resume_cfg(model_name, tiny_cfg, epochs: int):
+    training = {**tiny_cfg["training"], "epochs": epochs, "gan_epochs": epochs, "encoder_epochs": epochs,
+                "num_threads": 1}  # one CPU thread: results are bit-for-bit reproducible
+    return load_config(f"configs/{model_name}.yaml", {**tiny_cfg, "training": training})
+
+
+# (model, stage, epoch after which the "session" is lost). For f-AnoGAN this covers
+# resuming inside the GAN stage (and then crossing into the encoder stage) and
+# resuming inside the encoder stage.
+INTERRUPTIONS = [("ae", "train", 1), ("vae", "train", 1), ("fanogan", "gan", 1), ("fanogan", "encoder", 1)]
+STATE_KEYS = ("model", "optimizers", "generator", "torch_rng", "epoch", "best", "history", "stage", "step")
+
+
+@pytest.mark.parametrize("model_name,stage,epoch", INTERRUPTIONS)
+def test_resume_restores_exact_state(model_name, stage, epoch, tiny_cfg, tmp_path, monkeypatch):
+    """An interrupted run that is resumed must first restore exactly what last.pt holds
+    (weights, optimiser state, all RNG states, epoch/step counters, best score, history)
+    and must then end exactly like a run that was never interrupted (CPU, so bit-exact)."""
+    import brainad.train as T
+    from brainad.utils import load_json
+
+    monkeypatch.setattr(T, "get_device", lambda: torch.device("cpu"))
+    cfg = _resume_cfg(model_name, tiny_cfg, epochs=2)
+    train, val = load_split(cfg, "ixi_train"), load_split(cfg, "ixi_val")
+
+    straight = tmp_path / "straight"
+    train_model(cfg, train, val, straight)
+
+    resumed = tmp_path / "resumed"
+    with monkeypatch.context() as m:
+        _interrupt_after(m, stage, epoch)
+        with pytest.raises(_Interrupted):
+            train_model(cfg, train, val, resumed)
+    saved = _checkpoint(resumed)
+    assert (saved.get("stage", "train"), saved["epoch"]) == (stage, epoch)
+    assert not (resumed / "history.json").exists()  # the run really did stop early
+
+    restored = _record_restored_state(monkeypatch)
+    train_model(cfg, train, val, resumed)
+
+    # 1. What was loaded is exactly what was saved.
+    for key in STATE_KEYS:
+        if key in saved:
+            _assert_same(restored[key], saved[key], f"restored.{key}")
+
+    # 2. The resumed run ends exactly like the uninterrupted one.
+    _assert_same(load_json(resumed / "history.json"), load_json(straight / "history.json"), "history")
+    end_straight, end_resumed = _checkpoint(straight), _checkpoint(resumed)
+    for key in STATE_KEYS:
+        if key in end_straight:
+            _assert_same(end_resumed[key], end_straight[key], f"final.{key}")
+    _assert_same(torch.load(resumed / "model.pt", weights_only=False)["state_dict"],
+                 torch.load(straight / "model.pt", weights_only=False)["state_dict"], "model.pt")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
+@pytest.mark.parametrize("model_name,stage,epoch", INTERRUPTIONS)
+def test_resume_on_gpu(model_name, stage, epoch, tiny_cfg, tmp_path, monkeypatch):
+    """Regression test: resuming on a GPU failed with "RNG state must be a torch.ByteTensor"
+    because last.pt was loaded with map_location="cuda". The resumed run must restore the
+    saved state exactly (including the CUDA RNG) and then train to the end. GPU kernels are
+    not bit-for-bit deterministic, so the final weights are only checked to be finite."""
+    import math
+    from brainad.utils import load_json
+
+    cfg = _resume_cfg(model_name, tiny_cfg, epochs=2)
+    train, val = load_split(cfg, "ixi_train"), load_split(cfg, "ixi_val")
+    run_dir = tmp_path / "run"
+    with monkeypatch.context() as m:
+        _interrupt_after(m, stage, epoch)
+        with pytest.raises(_Interrupted):
+            train_model(cfg, train, val, run_dir)
+    saved = _checkpoint(run_dir)
+    assert saved["cuda_rng"] is not None
+
+    restored = _record_restored_state(monkeypatch)
+    train_model(cfg, train, val, run_dir)
+    assert restored["device"] == "cuda"
+    for key in STATE_KEYS + ("cuda_rng",):
+        if key in saved:
+            _assert_same(restored[key], saved[key], f"restored.{key}")
+
+    history = load_json(run_dir / "history.json")
+    expected = ([("train", 1), ("train", 2)] if model_name != "fanogan"
+                else [("gan", 1), ("gan", 2), ("encoder", 1), ("encoder", 2)])
+    assert [(h.get("stage", "train"), h["epoch"]) for h in history] == expected
+    assert all(math.isfinite(v) for h in history for v in h.values() if isinstance(v, float))
+    end = _checkpoint(run_dir)
+    assert (end.get("stage", "train"), end["epoch"]) == expected[-1]
+    assert all(torch.isfinite(t).all() for t in end["model"].values() if t.is_floating_point())
