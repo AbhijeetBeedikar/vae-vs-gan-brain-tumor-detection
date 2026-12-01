@@ -1,0 +1,17 @@
+{
+  "id": "dk0009/brainad-smoke-test",
+  "title": "brainad-smoke-test",
+  "code_file": "brainad_smoke_test.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "dk0009/brainad-processed"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

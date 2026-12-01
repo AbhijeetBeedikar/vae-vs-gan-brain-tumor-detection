@@ -1,0 +1,4 @@
+# Downloaded Kaggle outputs and checkpoints (large; never commit)
+**/output/
+**/output_*/
+jobs/_checkpoints/
