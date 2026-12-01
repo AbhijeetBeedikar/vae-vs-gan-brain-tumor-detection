@@ -1,0 +1,124 @@
+{
+  "job": "eval",
+  "commit": "4ed94a073099da13f76bff8db97f132fc604a6ff",
+  "deadline_min": 240.0,
+  "session_started_utc": "2026-12-01 05:04:02",
+  "checks": {
+    "cuda_available": {
+      "ok": true,
+      "detail": "2.11.0+cu130"
+    },
+    "dataset_sizes": {
+      "ok": true,
+      "detail": "{'ixi.npz': 2197248030, 'msd.npz': 1839916098}"
+    },
+    "splits_sha256": {
+      "ok": true,
+      "detail": ""
+    },
+    "code_at_fixed_commit": {
+      "ok": true,
+      "detail": "4ed94a073099da13f76bff8db97f132fc604a6ff"
+    },
+    "resume_fix_present": {
+      "ok": true,
+      "detail": ""
+    },
+    "all_9_runs_complete": {
+      "ok": true,
+      "detail": "all present"
+    },
+    "ae_128_s42_evaluated": {
+      "ok": true,
+      "detail": ""
+    },
+    "vae_128_s42_evaluated": {
+      "ok": true,
+      "detail": ""
+    },
+    "fanogan_128_s42_evaluated": {
+      "ok": true,
+      "detail": ""
+    },
+    "ae_128_s43_evaluated": {
+      "ok": true,
+      "detail": ""
+    },
+    "vae_128_s43_evaluated": {
+      "ok": true,
+      "detail": ""
+    },
+    "fanogan_128_s43_evaluated": {
+      "ok": true,
+      "detail": ""
+    },
+    "ae_128_s44_evaluated": {
+      "ok": true,
+      "detail": ""
+    },
+    "vae_128_s44_evaluated": {
+      "ok": true,
+      "detail": ""
+    },
+    "fanogan_128_s44_evaluated": {
+      "ok": true,
+      "detail": ""
+    },
+    "summary_written": {
+      "ok": true,
+      "detail": ""
+    }
+  },
+  "timings_s": {
+    "ae_128_s42": 255.1,
+    "vae_128_s42": 222.7,
+    "fanogan_128_s42": 224.6,
+    "ae_128_s43": 224.4,
+    "vae_128_s43": 222.5,
+    "fanogan_128_s43": 223.3,
+    "ae_128_s44": 224.6,
+    "vae_128_s44": 224.0,
+    "fanogan_128_s44": 224.6,
+    "intensity_128": 209.3
+  },
+  "errors": {},
+  "skipped": [],
+  "killed": [],
+  "env": {
+    "torch": "2.11.0+cu130",
+    "cuda": "13.0",
+    "gpus": [
+      "Tesla T4",
+      "Tesla T4"
+    ],
+    "cpu_count": 4
+  },
+  "minutes_elapsed": 38.03,
+  "data_dir": "/kaggle/input/datasets/dk0009/brainad-processed",
+  "found": {
+    "ae_128_s42": "/kaggle/input/notebooks/dk0009/brainad-train-ae-s42/runs/ae_128_s42",
+    "vae_128_s42": "/kaggle/input/notebooks/dk0009/brainad-train-vae-s42/runs/vae_128_s42",
+    "fanogan_128_s42": "/kaggle/input/notebooks/dk0009/brainad-train-fanogan-s42/runs/fanogan_128_s42",
+    "ae_128_s43": "/kaggle/input/notebooks/dk0009/brainad-train-ae-s43/runs/ae_128_s43",
+    "vae_128_s43": "/kaggle/input/notebooks/dk0009/brainad-train-vae-s43/runs/vae_128_s43",
+    "fanogan_128_s43": "/kaggle/input/notebooks/dk0009/brainad-train-fanogan-s43/runs/fanogan_128_s43",
+    "ae_128_s44": "/kaggle/input/notebooks/dk0009/brainad-train-ae-s44/runs/ae_128_s44",
+    "vae_128_s44": "/kaggle/input/notebooks/dk0009/brainad-train-vae-s44/runs/vae_128_s44",
+    "fanogan_128_s44": "/kaggle/input/notebooks/dk0009/brainad-train-fanogan-s44/runs/fanogan_128_s44"
+  },
+  "missing": {},
+  "peak_ram_gb": {
+    "ae_128_s42": 13.5,
+    "vae_128_s42": 13.7,
+    "fanogan_128_s42": 13.2,
+    "ae_128_s43": 13.3,
+    "vae_128_s43": 13.9,
+    "fanogan_128_s43": 14.1,
+    "ae_128_s44": 13.7,
+    "vae_128_s44": 13.7,
+    "fanogan_128_s44": 14.1
+  },
+  "complete_evaluation": true,
+  "total_minutes": 38.0,
+  "notebook_completed": true
+}

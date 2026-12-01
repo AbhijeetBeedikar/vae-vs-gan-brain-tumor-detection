@@ -10,8 +10,10 @@ groups those folders by model and reports:
 2. subject-level Dice averaged over seeds, with a bootstrap 95% confidence
    interval **over test subjects** (how much it depends on which patients
    happen to be in the test set),
-3. paired Wilcoxon signed-rank tests between models on those seed-averaged
-   per-subject Dice values (the same 436 test subjects for every model), and
+3. paired two-sided Wilcoxon signed-rank tests between models on those
+   seed-averaged per-subject Dice values (the same 436 test subjects for every
+   model): the raw p-value of each test and its Bonferroni-adjusted value
+   min(1, k * p) for k pairwise comparisons, and
 4. figures: metric bars with seed error bars, an example panel (first seed of
    each model) and, if --runs-dir is given, the training curves of every run.
 
@@ -110,8 +112,10 @@ def main() -> None:
 
     # ---------------- 1. metrics: mean ± sd across seeds ----------------
     lines = [f"# Results over seeds ({args.size}×{args.size})", ""]
-    lines.append("Mean ± standard deviation across training seeds. "
-                 "n = number of seeds (the intensity baseline has no training, so n = 1).")
+    lines.append("Mean ± standard deviation across training seeds (sample sd, ddof = 1): how much a result "
+                 "depends on the random initialisation. It says nothing about which test subjects were drawn; "
+                 "that is the bootstrap interval below. n = number of seeds (the intensity baseline has no "
+                 "training, so n = 1).")
     lines.append("")
     csv_rows = []
     agg = {}  # model -> residual -> key -> (mean, sd)
@@ -136,6 +140,10 @@ def main() -> None:
 
     # ---------------- 2. subject-level Dice with bootstrap CI ----------------
     lines += ["## Subject Dice averaged over seeds, with 95% bootstrap CI over subjects", ""]
+    lines += ["Each subject's Dice is first averaged over the seeds; the interval is a 95% percentile bootstrap "
+              "of the mean over test subjects (10,000 resamples). It reflects test-subject sampling only, not "
+              "seed-to-seed variation. Separate intervals are not a test of a difference between models (the "
+              "subjects are shared, so the paired tests below are the comparison).", ""]
     lines += ["| Model | Subject Dice | 95% CI | Subjects with Dice < 0.2 |", "|---|---|---|---|"]
     subject_dice = {}
     for model, dirs in groups.items():
@@ -149,7 +157,9 @@ def main() -> None:
 
     # ---------------- 3. paired Wilcoxon tests between models ----------------
     lines += ["## Paired comparisons (Wilcoxon signed-rank on seed-averaged subject Dice)", ""]
-    lines += ["| Comparison (A vs. B) | Mean Dice difference (A − B) | A better in | p-value |", "|---|---|---|---|"]
+    n_pairs = len(list(combinations(groups, 2)))
+    lines += ["| Comparison (A vs. B) | Mean Dice difference (A − B) | A better in | raw p | "
+              "Bonferroni-adjusted p |", "|---|---|---|---|---|"]
     comp_rows = []
     for a, b in combinations(groups, 2):
         common = sorted(set(subject_dice[a]) & set(subject_dice[b]))
@@ -157,15 +167,20 @@ def main() -> None:
         db = np.array([subject_dice[b][s] for s in common])
         diff = da - db
         p = float(wilcoxon(da, db).pvalue) if np.any(diff != 0) else 1.0
+        p_adj = min(1.0, n_pairs * p)
         row = {"a": a, "b": b, "n_subjects": len(common), "mean_diff": float(diff.mean()),
-               "a_better_fraction": float((diff > 0).mean()), "p_value": p}
+               "a_better_fraction": float((diff > 0).mean()), "p_value": p, "p_bonferroni": p_adj}
         comp_rows.append(row)
         lines.append(f"| {PRETTY.get(a, a)} vs. {PRETTY.get(b, b)} | {diff.mean():+.3f} | "
-                     f"{100 * row['a_better_fraction']:.0f}% of {len(common)} subjects | {p:.2g} |")
+                     f"{100 * row['a_better_fraction']:.0f}% of {len(common)} subjects | {p:.2g} | {p_adj:.2g} |")
     lines.append("")
     if len(comp_rows) > 1:
         k = len(comp_rows)
-        lines.append(f"With {k} comparisons, a Bonferroni-corrected significance level is 0.05 / {k} ≈ {0.05 / k:.3f}.")
+        lines.append(f"Raw p = two-sided Wilcoxon signed-rank p-value of each test, unadjusted (`p_value` in "
+                     f"model_comparisons.csv). Bonferroni-adjusted p = min(1, {k} × raw p) for the {k} pairwise "
+                     f"comparisons (`p_bonferroni`); comparing it with 0.05 is the same as comparing the raw p "
+                     f"with 0.05 / {k} ≈ {0.05 / k:.4f}. The tests treat subjects as independent and the seed "
+                     f"average as fixed; they do not account for seed-to-seed variation.")
 
     (results_dir / "summary_seeds.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     with open(results_dir / "summary_seeds.csv", "w", newline="", encoding="utf-8") as f:

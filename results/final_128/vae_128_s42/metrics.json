@@ -1,0 +1,43 @@
+{
+  "model": "vae",
+  "image_size": 128,
+  "main_residual": "positive",
+  "n_slices": {
+    "ixi_test": 3364,
+    "msd_val": 2784,
+    "msd_test": 25288
+  },
+  "n_subjects": {
+    "ixi_test": 58,
+    "msd_val": 48,
+    "msd_test": 436
+  },
+  "positive": {
+    "threshold": 0.13164628218412774,
+    "val_dice": 0.48943327203671483,
+    "dice_global": 0.4865592699861139,
+    "dice_subject_mean": 0.44651733576570507,
+    "dice_subject_std": 0.18142364322438156,
+    "pixel_auroc": 0.8434032660791427,
+    "pixel_auprc": 0.4490221605346063,
+    "slice_auroc_msd": 0.8179052265318989,
+    "slice_auroc_vs_healthy": 0.8278439778652843,
+    "healthy_fpr": 0.0541168102602091,
+    "healthy_slices_flagged": 0.9988109469413757,
+    "tumour_prevalence": 0.09063595860725843
+  },
+  "abs": {
+    "threshold": 0.1756897074736705,
+    "val_dice": 0.42962636467863863,
+    "dice_global": 0.426277526875799,
+    "dice_subject_mean": 0.3881174994814686,
+    "dice_subject_std": 0.16688963182951808,
+    "pixel_auroc": 0.8045041059701009,
+    "pixel_auprc": 0.3882808260102619,
+    "slice_auroc_msd": 0.8214520111058632,
+    "slice_auroc_vs_healthy": 0.8328574598981788,
+    "healthy_fpr": 0.03992488779588667,
+    "healthy_slices_flagged": 0.990784764289856,
+    "tumour_prevalence": 0.09063595860725843
+  }
+}
