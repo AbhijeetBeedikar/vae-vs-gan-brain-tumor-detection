@@ -529,8 +529,10 @@ git commit -m "Add final 128x128 multi-seed results"
   seeds, for both residual types.
 * Subject Dice averaged over seeds with a 95% bootstrap CI, and the share of
   subjects with Dice < 0.2 (in `summary_seeds.md`).
-* `model_comparisons.csv`: paired Wilcoxon tests on per-subject Dice for every
-  pair of models (with 4 models, use 0.05 / 6 ≈ 0.008 for Bonferroni).
+* `model_comparisons.csv`: paired two-sided Wilcoxon tests on per-subject Dice
+  for every pair of models: the raw p-value (`p_value`) and the
+  Bonferroni-adjusted p-value (`p_bonferroni` = min(1, 6 × raw p) with 4
+  models, equivalent to testing the raw p against 0.05 / 6 ≈ 0.0083).
 * `metrics_bar_seeds.png` (error bars = sd over seeds), `comparison.png`,
   `training_curves.png`.
 * One folder per run (`vae_128_s43/`, …) with `metrics.json`,

@@ -1,0 +1,27 @@
+{
+  "id": "dk0009/brainad-eval-final",
+  "title": "brainad-eval-final",
+  "code_file": "brainad-eval-final.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "dk0009/brainad-processed"
+  ],
+  "kernel_sources": [
+    "dk0009/brainad-train-ae-s42",
+    "dk0009/brainad-train-ae-s43",
+    "dk0009/brainad-train-ae-s44",
+    "dk0009/brainad-train-fanogan-s42",
+    "dk0009/brainad-train-fanogan-s43",
+    "dk0009/brainad-train-fanogan-s44",
+    "dk0009/brainad-train-vae-s42",
+    "dk0009/brainad-train-vae-s43",
+    "dk0009/brainad-train-vae-s44"
+  ],
+  "competition_sources": [],
+  "model_sources": []
+}

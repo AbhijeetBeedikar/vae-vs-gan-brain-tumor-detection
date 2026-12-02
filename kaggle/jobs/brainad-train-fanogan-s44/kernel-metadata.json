@@ -1,0 +1,17 @@
+{
+  "id": "dk0009/brainad-train-fanogan-s44",
+  "title": "brainad-train-fanogan-s44",
+  "code_file": "brainad-train-fanogan-s44.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "dk0009/brainad-processed"
+  ],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": []
+}
