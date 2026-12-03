@@ -46,7 +46,7 @@ def run_dirs(key: str) -> list[Path]:
     return [RESULTS / f"{key}_128_s{s}" for s in SEEDS]
 
 
-def examples_figure(rows=(0, 2, 4)) -> None:
+def examples_figure(rows=(2, 1, 4, 5)) -> None:
     """Full-width panel: input + truth, then reconstruction / anomaly map per model (seed 42).
 
     Green = expert tumour outline, cyan = prediction at the validation-chosen threshold.
@@ -176,6 +176,62 @@ def paired_figure(subjects, size, per) -> None:
         print(f"{name:9s} subjects with Dice < 0.2: {(d < 0.2).mean():.1%}   median Dice {np.median(d):.3f}")
 
 
+def ecdf_figure(subjects, size, per) -> None:
+    """Cumulative distribution of seed-averaged subject Dice: how many patients fall below each score."""
+    fig, ax = plt.subplots(figsize=(3.3, 1.5))
+    for name, d in per.items():
+        x = np.sort(d)
+        ax.step(x, np.arange(1, len(x) + 1) / len(x), where="post", color=COLORS[name], label=name, lw=1)
+    ax.axvline(0.2, color="0.5", lw=0.5, ls=":")
+    ax.set_xlabel("subject Dice (mean of seeds)")
+    ax.set_ylabel("fraction of subjects")
+    ax.set_xlim(0, 0.9)
+    ax.legend(frameon=False, loc="lower right")
+    fig.tight_layout(pad=0.3)
+    fig.savefig(OUT / "final_ecdf.pdf")
+    plt.close(fig)
+
+
+ABLATION = ROOT / "results" / "ablation_64"
+
+
+def ablation_figure() -> None:
+    """Left: subject Dice for each one-at-a-time post-processing change (64x64 models).
+    Right: test Dice when the validation threshold is scaled."""
+    pp = list(csv.DictReader(open(ABLATION / "postprocess.csv", encoding="utf-8")))
+    th = list(csv.DictReader(open(ABLATION / "threshold.csv", encoding="utf-8")))
+    variants = [("positive", "1.0", "2", "main"), ("abs", "1.0", "2", "|residual|"),
+                ("positive", "0.0", "2", "σ=0"), ("positive", "2.0", "2", "σ=2"),
+                ("positive", "1.0", "0", "erosion 0"), ("positive", "1.0", "4", "erosion 4")]
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(6.9, 1.7), gridspec_kw={"width_ratios": [1.6, 1]})
+    width = 0.2
+    for m, (key, name) in enumerate(MODELS.items()):
+        vals = []
+        for res, sig, ero, _ in variants:
+            r = [x for x in pp if x["model"] == key and x["residual"] == res
+                 and float(x["sigma"]) == float(sig) and int(x["erosion"]) == int(ero)][0]
+            vals.append(float(r["dice_subject"]))
+        a1.bar(np.arange(len(variants)) + (m - 1.5) * width, vals, width, color=COLORS[name], label=name)
+    a1.set_xticks(range(len(variants)), [v[3] for v in variants])
+    a1.set_ylabel("subject Dice (64×64)")
+    a1.set_ylim(0, 0.6)
+    a1.legend(ncol=4, frameon=False, loc="upper center", bbox_to_anchor=(0.5, 1.18), columnspacing=0.8, handlelength=1)
+
+    for key, name in MODELS.items():
+        rows = [x for x in th if x["model"] == key and x["scale"] != "oracle"]
+        a2.plot([float(x["scale"]) for x in rows], [float(x["dice_subject"]) for x in rows],
+                marker="o", ms=2, color=COLORS[name], lw=1, label=name)
+    a2.set_xscale("log", base=2)
+    a2.set_xticks([0.5, 0.67, 1, 1.5, 2], ["0.5", "0.67", "1", "1.5", "2"])
+    a2.minorticks_off()
+    a2.axvline(1, color="0.5", lw=0.5, ls=":")
+    a2.set_xlabel("threshold ÷ validation threshold")
+    a2.set_ylabel("subject Dice (64×64)")
+    fig.tight_layout(pad=0.3, w_pad=1.2)
+    fig.savefig(OUT / "final_ablation.pdf")
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     examples_figure()
@@ -183,4 +239,7 @@ if __name__ == "__main__":
     data = seed_averaged_dice()
     size_figure(*data)
     paired_figure(*data)
+    ecdf_figure(*data)
+    if (ABLATION / "postprocess.csv").exists():
+        ablation_figure()
     print(f"figures written to {OUT}")

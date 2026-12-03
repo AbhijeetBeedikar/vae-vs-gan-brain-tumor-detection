@@ -1,6 +1,7 @@
 %%%%%%%% STAT 453 FINAL REPORT (ICML 2026 TEMPLATE) %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % Build:  latexmk -pdf final_report.tex      (figures: python make_final_figures.py)
-% All numbers come from ../results/final_128/ (128x128, training seeds 42-44).
+% Numbers come from ../results/final_128/ (128x128, training seeds 42-44) and
+% ../results/ablation_64/ (post-processing ablation, scripts/postprocess_ablation.py).
 
 \documentclass{article}
 
@@ -55,19 +56,21 @@ Supervised tumor segmentation needs thousands of expert-drawn outlines and only
 recognizes the diseases it was trained on. We instead train generative models
 only on \emph{healthy} brain MRI and flag the regions a model cannot
 reconstruct. We compare a variational autoencoder (VAE) and f-AnoGAN (a
-Wasserstein GAN with an encoder) against two controls, a plain autoencoder (AE)
-and a ``bright on T2'' intensity baseline, under one shared pipeline with our own
-PyTorch registration. Models are trained on 462 healthy IXI subjects (T2,
-$128\times128$) and tested on 436 glioma patients from the Medical Segmentation
-Decathlon, with three training seeds per model. The VAE localizes tumors best
-(subject Dice $0.455\pm0.010$, pixel AUROC $0.847$) and beats f-AnoGAN for 70\%
-of patients. f-AnoGAN is second (Dice $0.418\pm0.010$) and flags the fewest
-healthy pixels ($4.3\%$). Both generative models beat the intensity baseline
-(Dice $0.371$), while the plain AE falls below it ($0.320$) because it also
-reconstructs the tumor. All pairwise differences are significant (paired
-Wilcoxon, Bonferroni-adjusted $p\le3\cdot10^{-10}$), and results vary by only
-about $0.01$ Dice across seeds. A latent prior or a realism critic, not
-reconstruction accuracy, is what makes these models useful anomaly detectors.
+Wasserstein GAN with an encoder) against two baselines, a plain autoencoder (AE)
+and a ``bright on T2'' intensity rule, under one shared pipeline that includes
+affine registration we wrote in PyTorch. Models are trained on 462 healthy IXI
+subjects (T2, $128\times128$) and tested on 436 glioma patients from the Medical
+Segmentation Decathlon, with three training seeds per model. The VAE localizes
+tumors best (subject Dice $0.455\pm0.010$, pixel AUROC $0.847$) and beats
+f-AnoGAN for 70\% of patients in every seed. f-AnoGAN is second (Dice
+$0.418\pm0.010$) and flags the fewest healthy pixels ($4.3\%$). Both generative
+models beat the intensity rule ($0.371$), while the AE, which is the VAE with its
+KL term removed, falls below it ($0.320$) because it also reconstructs the
+tumor. All pairwise differences are significant (paired Wilcoxon,
+Bonferroni-adjusted $p\le3\cdot10^{-10}$). Ablations of the anomaly-map
+post-processing and an error analysis by tumor size and failure case show that
+the ranking is robust and that a model restricted to healthy anatomy, not
+accurate reconstruction, is what makes these detectors work.
 \end{abstract}
 
 %=============================================================================
@@ -76,8 +79,9 @@ reconstruction accuracy, is what makes these models useful anomaly detectors.
 
 Most deep learning tools for medical imaging are supervised: they learn from
 scans in which a radiologist has outlined every lesion. Such labels are slow and
-expensive to produce, require experts, and a supervised model only recognizes
-the abnormalities it was shown. Healthy scans, by contrast, are plentiful.
+expensive to produce and require experts, and a supervised model only recognizes
+the abnormalities it was shown, so a rare or unusual finding can slip past it.
+Healthy scans, by contrast, are plentiful.
 
 We ask whether a generative model that has only ever seen healthy brains can
 detect and localize brain tumors, and whether a VAE or a GAN does this better.
@@ -86,68 +90,99 @@ the model is shown a scan with a tumor, it ``repairs'' the image toward the
 nearest healthy-looking brain $\hat{\mathbf{x}}$, and the residual
 $\mathbf{x}-\hat{\mathbf{x}}$ highlights what does not belong. Because no tumor
 labels are used for training, this \emph{unsupervised anomaly detection} could
-act as a ``second reader'' that flags abnormalities nobody trained it to find.
+act as a ``second reader'' that points a radiologist to suspicious regions,
+including abnormalities nobody trained it to find.
 
-Generative modeling is central to this approach. A plain autoencoder only learns
-to copy its input, and with enough capacity it copies tumors too. A VAE (through
+Generative modeling is central to this idea. A plain autoencoder learns only to
+copy its input, and with enough capacity it copies tumors too. A VAE (through
 its latent prior) and a GAN (through its realism critic) both restrict
-reconstructions to images that look like the training distribution. VAEs are
-stable but blurry; GANs are sharp but harder to train and may not cover all of
-healthy anatomy. Published comparisons disagree, partly because they use
-different private data and preprocessing~\cite{baur2021comparative}.
+reconstructions to images that resemble the training distribution. The two
+families have well-known trade-offs: VAEs are stable but blurry, while GANs are
+sharp but harder to train and may not cover all of healthy anatomy. Published
+comparisons disagree, partly because they use different private data and
+preprocessing~\cite{baur2021comparative}.
 
 \textbf{Contributions.}
 (1)~A controlled comparison of a VAE and f-AnoGAN on public data, with identical
-preprocessing, architecture family, training budget and post-processing, plus an
-AE and an intensity baseline as controls.
-(2)~A preprocessing pipeline that matches two datasets from different scanners,
+preprocessing, network architecture family, training budget and
+post-processing, against an intensity baseline and a plain AE.
+(2)~A preprocessing pipeline that aligns two datasets from different scanners,
 including affine registration written from scratch in PyTorch.
 (3)~A statistically grounded evaluation at $128\times128$: three training seeds
-per model, subject-level bootstrap intervals, and paired tests on 436 patients.
-(4)~Evidence that reconstruction accuracy and anomaly detection are at odds:
-the model that reconstructs healthy brains best detects tumors worst.
+per model, subject-level bootstrap intervals, paired tests on 436 patients, and
+a check of how well the validation-chosen threshold transfers to the test set.
+(4)~Ablations and an error analysis showing that the key ingredient is a model
+restricted to healthy anatomy: removing the VAE's KL term yields the best
+reconstructions but the worst detector.
 
 %=============================================================================
-\section{Related Work}
+\section{Background and Related Work}
 %=============================================================================
 
-\textbf{Generative models.} VAEs~\cite{kingma2014vae} maximize a lower bound on
-the data likelihood with an encoder--decoder pair and a Gaussian latent prior.
-GANs~\cite{goodfellow2014gan} train a generator against a discriminator;
-DCGAN~\cite{radford2016dcgan} and WGAN-GP~\cite{gulrajani2017wgangp} made this
-stable on images. We use DCGAN-style layers for all models so that differences
-come from the training objective, not the architecture.
+\textbf{Reconstruction-based anomaly detection.} Given healthy images
+$\mathbf{x}\sim p_{\text{healthy}}$, one learns a map
+$\mathbf{x}\mapsto\hat{\mathbf{x}}$ whose outputs lie on the manifold of healthy
+anatomy. For a test image the anomaly map is a function of
+$\mathbf{x}-\hat{\mathbf{x}}$. The method works only if the model reconstructs
+healthy tissue well \emph{and} cannot reconstruct anomalies, two goals that pull
+in opposite directions. Generative models offer a principled way to impose the
+second goal.
 
-\textbf{GANs for anomaly detection.} AnoGAN~\cite{schlegl2017anogan} was the first
-to use a GAN trained on healthy images to localize anomalies in medical images.
-It finds the closest healthy image by optimizing the latent code separately for
-every test image, which is slow. f-AnoGAN~\cite{schlegl2019fanogan} replaces this
-search with an encoder trained after the WGAN-GP, giving a single forward pass.
-We adopt f-AnoGAN as our GAN representative.
+\textbf{Generative models.} VAEs~\cite{kingma2014vae} maximize the evidence
+lower bound (ELBO) on $\log p(\mathbf{x})$ with an encoder $q(\mathbf{z}|\mathbf{x})$,
+a decoder $p(\mathbf{x}|\mathbf{z})$ and a Gaussian prior on $\mathbf{z}$; the
+KL term ties all codes to one smooth region of latent space.
+GANs~\cite{goodfellow2014gan} train a generator against a discriminator and
+never compute a likelihood. DCGAN~\cite{radford2016dcgan} made GANs stable on
+images with strided convolutions, and WGAN-GP~\cite{gulrajani2017wgangp}
+replaced the discriminator with a critic that estimates the Wasserstein
+distance, regularized by a gradient penalty. We use DCGAN-style layers for every
+model so that differences come from the training objective, not the
+architecture.
+
+\textbf{GANs for anomaly detection.} AnoGAN~\cite{schlegl2017anogan} was the
+first to use a GAN trained on healthy images to localize anomalies in medical
+images, by searching the latent space for the healthy image closest to each test
+image. This per-image optimization is slow. f-AnoGAN~\cite{schlegl2019fanogan}
+replaces it with an encoder trained after the GAN, so a reconstruction needs a
+single forward pass. We adopt f-AnoGAN as our GAN representative.
 
 \textbf{Autoencoders on brain MRI.} \citet{baur2018deep} combined a VAE with an
-adversarial loss to segment multiple-sclerosis lesions without labels.
+adversarial loss to segment multiple-sclerosis lesions without labels, and
 \citet{chen2018constrained} constrained the latent space of an adversarial
-autoencoder for brain lesions, and \citet{zimmerer2019localization} showed that
-VAE gradients and the KL term also carry localization information. The
-comparative study of \citet{baur2021comparative} benchmarked many AE and GAN
-variants on shared data and found that results depend heavily on preprocessing
-and post-processing, with no model family clearly winning.
-\citet{meissen2021challenging} went further: on FLAIR scans a simple intensity
-threshold matched or beat these deep models, because tumors are hyperintense.
-More recent work uses diffusion models~\cite{pinaya2022diffusion}, but VAEs and
-GANs remain the standard reference points.
+autoencoder to localize brain lesions. \citet{zimmerer2019localization} showed
+that the VAE's KL term and its gradients also carry localization information.
+These works established both families as anomaly detectors, but each used its
+own data and pipeline.
 
-\textbf{Our position.} Building on these findings, we use only public
+\textbf{Where the field stands.} The comparative study of
+\citet{baur2021comparative} benchmarked many AE and GAN variants on shared data
+and found that results depend heavily on preprocessing and post-processing,
+with no model family clearly winning. \citet{meissen2021challenging} went
+further: on FLAIR scans, simply thresholding image intensity matched or beat
+these deep models, because tumors are hyperintense. Recent work turns to
+diffusion models~\cite{pinaya2022diffusion}, but VAEs and GANs remain the
+standard reference points, and the basic question of which of the two is better
+remains open. Our project addresses it directly: we use only public
 data~\cite{ixi,antonelli2022msd,menze2015brats}, share all preprocessing and
 scoring between models, adopt the positive-residual scoring and intensity
-baseline of \citet{meissen2021challenging}, and add a plain AE to isolate the
-value of generative modeling. Multiple seeds and paired tests let us state
-which differences are reliable, which earlier single-run comparisons could not.
+baseline of \citet{meissen2021challenging}, and report seed variation and paired
+tests so that differences between models can be stated with confidence.
 
 %=============================================================================
 \section{Methods}
 %=============================================================================
+
+\subsection{Problem formulation}
+
+Let $\mathcal{D}_{\text{train}}=\{\mathbf{x}_i\}$ be 2D T2-weighted slices from
+healthy subjects, with pixel values in $[0,1]$. A model $f_\theta$ is trained on
+$\mathcal{D}_{\text{train}}$ only and produces a reconstruction
+$\hat{\mathbf{x}}=f_\theta(\mathbf{x})$. For a test slice with an unknown tumor
+mask $\mathbf{y}\in\{0,1\}^{H\times W}$, we compute an anomaly map
+$A(\mathbf{x},\hat{\mathbf{x}})$ and predict
+$\hat{\mathbf{y}}=\mathbb{1}[A>\tau]$. The single threshold $\tau$ is the only
+quantity that sees tumor labels, and only from a held-out validation split.
 
 \subsection{Preprocessing pipeline}
 \label{sec:preproc}
@@ -170,13 +205,13 @@ affine registration ourselves. It resamples with \texttt{grid\_sample},
 maximizes normalized cross-correlation (NCC) with Adam, works coarse to fine
 (4\,mm, then 2\,mm), and uses a random subset of 40k voxels per step. A unit
 test confirms it recovers a known affine transform to under 1\,mm. Head tilt
-can trap a purely local optimizer, so registration starts from a coarse 6\,mm
-grid search over pitch ($\pm 25^\circ$), shifts ($\pm 20$/$\pm 40$\,mm) and
+can trap a purely local optimizer, so each registration starts from a coarse
+6\,mm grid search over pitch ($\pm 25^\circ$), shifts ($\pm 20$/$\pm 40$\,mm) and
 scale ($0.8$--$1.0$) and refines the three best starts. Because Nilearn ships
 only a T1 template, we built a T2-like template from its tissue probability maps
-(CSF $=1.0$, GM $=0.55$, WM $=0.35$). All 578 IXI and 484 MSD scans pass a
-visual check (median NCC $0.47$ and $0.25$; MSD scores are lower because large
-tumors change the image content).
+(CSF $=1.0$, gray matter $=0.55$, white matter $=0.35$, matching T2 contrast).
+All 578 IXI and 484 MSD scans pass a visual check (median NCC $0.47$ and $0.25$;
+MSD scores are lower because large tumors change the image content).
 
 \subsection{Models}
 
@@ -187,48 +222,67 @@ $512\times4\times4$ feature map, followed by a linear layer. The decoder mirrors
 this with transposed convolutions and a sigmoid output. The latent size is
 $d=128$, and weights follow the DCGAN initialization.
 
-\textbf{AE} (7.7M parameters) minimizes $\|\mathbf{x}-D(E(\mathbf{x}))\|_2^2$.
-
-\textbf{VAE} (8.7M) minimizes the negative ELBO with a Gaussian decoder:
+\textbf{VAE} (8.7M parameters) minimizes the negative ELBO with a Gaussian
+decoder of fixed variance:
 \begin{equation}
 \mathcal{L}_{\text{VAE}} = \|\mathbf{x}-D(\mathbf{z})\|_2^2
  + \beta\,\mathrm{KL}\big(q(\mathbf{z}|\mathbf{x})\,\|\,\mathcal{N}(\mathbf{0},I)\big),
+\label{eq:vae}
 \end{equation}
-with $\mathbf{z}=\boldsymbol\mu+\boldsymbol\sigma\odot\boldsymbol\epsilon$
-(the reparameterization trick) and $\beta=1$. The KL term pulls every code into
-one smooth region, so an unusual input cannot receive a code of its own. At test
-time we decode the posterior mean, which makes every anomaly map deterministic.
+with $q(\mathbf{z}|\mathbf{x})=\mathcal{N}(\boldsymbol\mu,\mathrm{diag}\,\boldsymbol\sigma^2)$,
+$\mathbf{z}=\boldsymbol\mu+\boldsymbol\sigma\odot\boldsymbol\epsilon$ (the
+reparameterization trick) and $\beta=1$. The KL term pulls every code into one
+smooth region, so an unusual input cannot receive a code of its own, and the
+sampling noise teaches the decoder to produce plausible brains from nearby
+codes. At test time we decode the posterior mean $\boldsymbol\mu$, which makes
+every anomaly map deterministic.
+
+\textbf{AE} (7.7M) uses the same encoder and decoder and minimizes only
+$\|\mathbf{x}-D(E(\mathbf{x}))\|_2^2$. It is exactly the VAE with the KL term and
+the sampling removed, so comparing the two is an ablation of the latent prior.
 
 \textbf{f-AnoGAN} (10.5M) is trained in two stages. Stage~1 is a WGAN-GP: the
 generator $G$ is the decoder architecture and the critic $C$ is the encoder
 architecture with layer normalization instead of batch normalization, because
 the gradient penalty is computed per sample. The critic minimizes
-$\mathbb{E}[C(G(\mathbf{z}))]-\mathbb{E}[C(\mathbf{x})]
-+\lambda\,\mathbb{E}[(\|\nabla_{\tilde{\mathbf{x}}}C(\tilde{\mathbf{x}})\|_2-1)^2]$
-with $\lambda=10$, where $\tilde{\mathbf{x}}$ interpolates real and generated
-images, and the generator is updated once per $n_{\text{critic}}=5$ critic
-steps. Stage~2 freezes $G$ and $C$ and trains an encoder $E$ with the izi$_f$
-loss
-$\|\mathbf{x}-G(E(\mathbf{x}))\|^2+\kappa\|f(\mathbf{x})-f(G(E(\mathbf{x})))\|^2$,
+\begin{equation}
+\mathbb{E}[C(G(\mathbf{z}))]-\mathbb{E}[C(\mathbf{x})]
++\lambda\,\mathbb{E}\big[(\|\nabla_{\tilde{\mathbf{x}}}C(\tilde{\mathbf{x}})\|_2-1)^2\big],
+\end{equation}
+with $\lambda=10$, $\mathbf{z}\sim\mathcal{N}(\mathbf{0},I)$ and
+$\tilde{\mathbf{x}}$ a random interpolation of a real and a generated image; the
+generator, which maximizes $\mathbb{E}[C(G(\mathbf{z}))]$, is updated once per
+$n_{\text{critic}}=5$ critic steps. Stage~2 freezes $G$ and $C$ and trains an
+encoder $E$ with the izi$_f$ loss
+\begin{equation}
+\|\mathbf{x}-G(E(\mathbf{x}))\|^2+\kappa\|f(\mathbf{x})-f(G(E(\mathbf{x})))\|^2,
+\end{equation}
 where $f$ denotes the critic's last feature map and $\kappa=1$. Since $G$ never
 sees a tumor and is frozen before $E$ is trained, its reconstructions
 $G(E(\mathbf{x}))$ can only depict healthy anatomy.
 
-\subsection{Anomaly scoring}
+\textbf{Intensity baseline.} Setting $\hat{\mathbf{x}}=\mathbf{0}$ in the
+scoring below turns the anomaly map into the smoothed image itself, i.e.\ the
+rule ``bright on T2 = tumor''. It needs no training and tests whether learning
+healthy anatomy adds anything beyond intensity.
 
-Our main anomaly map keeps only the \emph{positive} residual, since tumors and
-edema are bright on T2:
+\subsection{Anomaly scoring and threshold selection}
+
+Tumors and edema are bright on T2, so our main anomaly map keeps only the
+\emph{positive} residual:
 \begin{equation}
 A = \big(g_{\sigma} * \max(\mathbf{x}-\hat{\mathbf{x}},\,0)\big)\odot M_{\ominus},
+\label{eq:map}
 \end{equation}
 where $g_\sigma$ is a Gaussian ($\sigma=1$ pixel) and $M_\ominus$ is the brain
-mask eroded by 2 pixels. A pixel is labelled tumor if $A>\tau$. The threshold
-$\tau$ maximizes Dice on a held-out MSD validation set and is then fixed for all
-test subjects and for the healthy test scans. A slice's score is the mean of its
-top 1\% of anomaly values. We also report the absolute residual
-$|\mathbf{x}-\hat{\mathbf{x}}|$ as an ablation. The \emph{intensity baseline}
-uses $\hat{\mathbf{x}}=\mathbf{0}$, so it detects ``bright = tumor''.
-All settings are shared by every model and fixed in advance.
+mask eroded by 2 pixels, since reconstructions are least reliable at the brain
+border. The threshold $\tau$ maximizes Dice over all pixels of the MSD
+validation split, computed efficiently from score histograms of tumor and
+non-tumor pixels (2{,}000 bins). It is then fixed for every test subject and for
+the healthy test scans. A slice's score is the mean of its top 1\% of anomaly
+values, so a small tumor is not diluted by the healthy remainder. All settings
+are shared by every model and fixed in advance; \cref{sec:ablation} varies each
+of them.
 
 \subsection{Assumptions}
 \label{sec:assumptions}
@@ -236,7 +290,7 @@ All settings are shared by every model and fixed in advance.
 \textbf{(A1) Healthy training data:} IXI scans are free of pathology.
 \textbf{(A2) Anomalies are not reconstructed:} a model trained only on healthy
 anatomy maps a tumor to healthy tissue; this requires that it cannot simply copy
-its input (\cref{sec:discussion}).
+its input.
 \textbf{(A3) Tumors are bright on T2:} edema and most tumor tissue are
 hyperintense, which motivates the positive residual.
 \textbf{(A4) Comparable inputs:} after registration, one shared template mask
@@ -244,53 +298,56 @@ and percentile scaling, residuals reflect pathology rather than scanner
 differences.
 \textbf{(A5) Independent 2D slices:} slices are scored individually, and
 left--right flips assume healthy brains are roughly symmetric.
-\textbf{(A6) Labels only for the threshold:} the merged whole-tumor mask is the
-reference, and one global $\tau$ from 48 labelled MSD subjects is used for all
-test subjects.
+\textbf{(A6) One global threshold:} the merged whole-tumor mask is the reference,
+and one $\tau$ from 48 labelled MSD subjects is used for all test subjects.
 
 %=============================================================================
 \section{Experiments}
 %=============================================================================
 
-\subsection{Data and setup}
+\subsection{Data, training and evaluation}
 
 \textbf{Training data:} IXI~\cite{ixi}, 578 healthy adults, T2-weighted, split
 80/10/10 by subject into 462 training, 58 validation and 58 test subjects
 (26{,}796 training and 3{,}364 healthy test slices). \textbf{Test data:} MSD
 Task01 BrainTumour~\cite{antonelli2022msd}, 484 glioma patients from
 BraTS~\cite{menze2015brats}. We use the T2 channel and merge all tumor labels
-into one ``whole tumor'' mask. 48 subjects (2{,}784 slices) are used only to
-choose $\tau$, and 436 subjects (25{,}288 slices) are the test set. Tumor pixels
-make up 9.1\% of MSD test brain pixels. The five splits are disjoint and fixed
-by a checksummed split file.
+into one whole-tumor mask. 48 subjects (2{,}784 slices) are used only to choose
+$\tau$, and 436 subjects (25{,}288 slices) are the test set. Tumor pixels make
+up 9.1\% of MSD test brain pixels. The five splits are disjoint and fixed by a
+checksummed split file.
 
 \textbf{Training.} Adam with learning rate $2{\cdot}10^{-4}$, batch size 64 and
 random left--right flips. AE and VAE train for 100 epochs. f-AnoGAN trains for
-100 WGAN-GP epochs (learning rate $10^{-4}$, $\beta=(0,0.9)$) and then 50
+100 WGAN-GP epochs (learning rate $10^{-4}$, Adam $\beta=(0,0.9)$) and then 50
 encoder epochs. For every model we keep the checkpoint with the lowest healthy
 IXI validation MSE, so no tumor data influences training. Each model is trained
-with seeds 42, 43 and 44 (initialization, shuffling and sampling noise; the data
-split is fixed). Runs used an NVIDIA T4 GPU: about 50 minutes for each AE and
-VAE run and 170 minutes for each f-AnoGAN run. Training state is checkpointed
-after every epoch, and every evaluated checkpoint is identified by its SHA-256
-hash.
+with seeds 42, 43 and 44, which control initialization, data order and sampling
+noise; the data split is fixed. Runs used an NVIDIA T4 GPU: about 50 minutes per
+AE or VAE run and 170 minutes per f-AnoGAN run. Training state is saved after
+every epoch, and every evaluated checkpoint is identified by its SHA-256 hash.
 
-\textbf{Metrics.} Dice per subject and over all pooled test pixels (global);
-pixel AUROC and AUPRC; slice AUROC for tumor vs.\ tumor-free MSD slices and for
-MSD tumor slices vs.\ healthy IXI slices; and the false-positive rate (FPR) on
-healthy IXI test pixels at the chosen threshold. We report each metric as mean
-$\pm$ sample standard deviation over the three seeds. For subject Dice we also
-give a 95\% percentile bootstrap interval over the 436 test subjects (10{,}000
-resamples of seed-averaged Dice) and compare models with two-sided paired
-Wilcoxon signed-rank tests, Bonferroni-corrected for the six pairs.
+\textbf{Metrics.} Following the proposal: Dice per subject (over all of a
+subject's slices) and over all pooled test pixels (global); pixel AUROC and
+AUPRC, which need no threshold; slice AUROC for tumor vs.\ tumor-free MSD slices
+and for MSD tumor slices vs.\ healthy IXI slices; and the false-positive rate
+(FPR) on healthy IXI test pixels at the chosen threshold.
+
+\textbf{Uncertainty.} Each metric is reported as mean $\pm$ sample standard
+deviation over the three seeds, which measures sensitivity to initialization
+and data order. For subject Dice we also give a 95\% percentile bootstrap
+interval over the 436 test subjects (10{,}000 resamples of seed-averaged Dice),
+which measures uncertainty from the choice of patients. Models are compared with
+two-sided paired Wilcoxon signed-rank tests on seed-averaged subject Dice,
+Bonferroni-corrected for the six pairs.
 
 \begin{table*}[t]
 \caption{Test results at $128\times128$ (positive residual), mean $\pm$ sd over
-three training seeds (the untrained intensity baseline has one run). Dice is
-computed per subject; the 95\% interval is a subject-level bootstrap of
-seed-averaged Dice. Slice AUROC (MSD) separates
-tumor from tumor-free slices of MSD patients; Slice AUROC (vs.\ IXI) separates
-MSD tumor slices from healthy IXI test slices. FPR is the fraction of healthy IXI
+three training seeds (the untrained intensity baseline has one run). Subject
+Dice is averaged over the 436 test patients; the 95\% interval is a
+subject-level bootstrap of seed-averaged Dice. Slice AUROC (MSD) separates tumor
+from tumor-free slices of MSD patients; Slice AUROC (vs.\ IXI) separates MSD
+tumor slices from healthy IXI test slices. FPR is the fraction of healthy IXI
 test brain pixels flagged. Best value per column in bold.}
 \label{tab:main}
 \vskip 0.05in
@@ -298,15 +355,15 @@ test brain pixels flagged. Best value per column in bold.}
 \small
 \setlength{\tabcolsep}{4pt}
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{lccccccc}
+\begin{tabular}{lcccccccc}
 \toprule
- & Dice & 95\% CI & Pixel & Pixel & Slice AUROC & Slice AUROC & Healthy \\
-Model & (subject) & (subject) & AUROC & AUPRC & (MSD) & (vs.\ IXI) & FPR \\
+ & Dice & 95\% CI & Dice & Pixel & Pixel & Slice AUROC & Slice AUROC & Healthy \\
+Model & (subject) & (subject) & (global) & AUROC & AUPRC & (MSD) & (vs.\ IXI) & FPR \\
 \midrule
-Intensity baseline & $0.371$ & $[0.350, 0.393]$ & $0.837$ & $0.308$ & $0.736$ & $0.691$ & $6.42\%$ \\
-AE       & $0.320 \pm 0.011$ & $[0.308, 0.331]$ & $0.731 \pm 0.009$ & $0.295 \pm 0.014$ & $\mathbf{0.832 \pm 0.007}$ & $0.785 \pm 0.016$ & $7.44 \pm 0.97\%$ \\
-VAE      & $\mathbf{0.455 \pm 0.010}$ & $[0.437, 0.472]$ & $\mathbf{0.847 \pm 0.006}$ & $\mathbf{0.472 \pm 0.023}$ & $0.822 \pm 0.004$ & $0.829 \pm 0.002$ & $5.32 \pm 0.08\%$ \\
-f-AnoGAN & $0.418 \pm 0.010$ & $[0.402, 0.434]$ & $0.812 \pm 0.008$ & $0.406 \pm 0.019$ & $0.817 \pm 0.007$ & $\mathbf{0.843 \pm 0.010}$ & $\mathbf{4.25 \pm 1.05\%}$ \\
+Intensity baseline & $0.371$ & $[0.350, 0.393]$ & $0.402$ & $0.837$ & $0.308$ & $0.736$ & $0.691$ & $6.42\%$ \\
+AE (VAE without KL) & $0.320 \pm 0.011$ & $[0.308, 0.331]$ & $0.345 \pm 0.012$ & $0.731 \pm 0.009$ & $0.295 \pm 0.014$ & $\mathbf{0.832 \pm 0.007}$ & $0.785 \pm 0.016$ & $7.44 \pm 0.97\%$ \\
+VAE      & $\mathbf{0.455 \pm 0.010}$ & $[0.437, 0.472]$ & $\mathbf{0.496 \pm 0.012}$ & $\mathbf{0.847 \pm 0.006}$ & $\mathbf{0.472 \pm 0.023}$ & $0.822 \pm 0.004$ & $0.829 \pm 0.002$ & $5.32 \pm 0.08\%$ \\
+f-AnoGAN & $0.418 \pm 0.010$ & $[0.402, 0.434]$ & $0.450 \pm 0.013$ & $0.812 \pm 0.008$ & $0.406 \pm 0.019$ & $0.817 \pm 0.007$ & $\mathbf{0.843 \pm 0.010}$ & $\mathbf{4.25 \pm 1.05\%}$ \\
 \bottomrule
 \end{tabular}}
 \end{table*}
@@ -314,59 +371,47 @@ f-AnoGAN & $0.418 \pm 0.010$ & $[0.402, 0.434]$ & $0.812 \pm 0.008$ & $0.406 \pm
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/final_examples.pdf}
-\caption{MSD test slices (rows) with the intensity map and each model's healthy
-reconstruction and anomaly map (seed 42). Green: expert whole-tumor outline.
-Cyan: predicted tumor at the threshold chosen on validation. The VAE's blurry
-reconstruction removes the tumor and leaves one compact anomaly. f-AnoGAN's
-sharper reconstruction also removes it but adds scattered responses at folds.
-The AE reproduces much of the tumor, so its map is dominated by small edge
-residuals. All models also respond to the ventricles (bottom row), which are
-bright on T2 like tumors.}
+\caption{Representative MSD test slices (rows) with the intensity map and each
+model's healthy reconstruction and anomaly map (seed 42). Green: expert
+whole-tumor outline. Cyan: predicted tumor at the threshold chosen on
+validation. Row~1: a typical success; the VAE removes the tumor in its blurry
+reconstruction and leaves one compact anomaly. Rows~2--3: every model also
+responds to the ventricles, which are as bright as tumor on T2. Row~4: a
+failure case; this scan is brighter overall than the training data, so
+f-AnoGAN flags much of the hemisphere and the VAE covers only part of the
+tumor. The AE reproduces much of each tumor, so its map is dominated by small
+edge residuals.}
 \label{fig:examples}
 \end{figure*}
 
-\subsection{Results}
+\subsection{Main results}
 \label{sec:results}
 
-\textbf{Training converged consistently} (\cref{fig:curves}). Healthy validation
-MSE curves of the three seeds nearly coincide for every model. The AE reaches by
-far the lowest healthy reconstruction error ($2.8\cdot10^{-3}$), ahead of the VAE
-($4.5\cdot10^{-3}$) and f-AnoGAN ($6.6$--$6.8\cdot10^{-3}$). The f-AnoGAN
-Wasserstein estimate falls steadily from about 95 to 2.5--2.7 in every seed.
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=\columnwidth]{figures/final_curves.pdf}
-\caption{Left: reconstruction error on healthy IXI validation slices (line: mean
-of three seeds; band: min--max). Right: the f-AnoGAN critic's Wasserstein
-estimate during GAN training, one line per seed.}
-\label{fig:curves}
-\end{figure}
-
 \textbf{The VAE localizes tumors best} (\cref{tab:main}). It leads on subject
-Dice ($0.455$), global Dice over all pooled test pixels ($0.496$, vs.\ $0.450$
-for f-AnoGAN, $0.402$ for the baseline and $0.345$ for the AE), pixel AUROC ($0.847$) and AUPRC
-($0.472$). f-AnoGAN is second on every pixel-level metric, has the lowest
-healthy FPR ($4.25\%$, vs.\ $5.32\%$ for the VAE) and the best separation of
-tumor slices from healthy subjects (slice AUROC $0.843$). Both generative models
-beat the intensity baseline on Dice and AUPRC. The plain AE does not: its subject
-Dice ($0.320$) and pixel AUROC ($0.731$) are the lowest of all four methods,
-although it ranks tumor slices within MSD patients best (slice AUROC $0.832$).
+Dice ($0.455$), global Dice ($0.496$), pixel AUROC ($0.847$) and AUPRC
+($0.472$). f-AnoGAN is second on every pixel-level metric, has the lowest healthy
+FPR ($4.25\%$, vs.\ $5.32\%$ for the VAE) and the best separation of tumor
+slices from healthy subjects (slice AUROC $0.843$). Both generative models beat
+the intensity baseline on every Dice, AUPRC and slice metric. The AE does not:
+its subject Dice ($0.320$) and pixel AUROC ($0.731$) are the lowest of all four
+methods, although it ranks tumor slices within MSD patients best (slice AUROC
+$0.832$). \Cref{fig:examples} shows representative maps.
 
-\textbf{The ranking is statistically reliable} (\cref{tab:paired}). Seed
-standard deviations of subject Dice are only $0.010$--$0.011$, much smaller than
-the gaps between models, and the four bootstrap intervals do not overlap. In
-paired tests over the same 436 patients, every difference is significant after
-Bonferroni correction. The VAE beats f-AnoGAN for 70\% of patients (mean
-difference $+0.037$), and the two models' per-subject scores are strongly
-correlated ($r=0.93$, \cref{fig:paired}): they succeed and fail on largely the
-same patients, with the VAE ahead on most of them.
+\textbf{The ranking is statistically reliable} (\cref{tab:paired},
+\cref{tab:seeds}). Seed standard deviations of subject Dice are only
+$0.010$--$0.011$, much smaller than the gaps between models, and the four
+bootstrap intervals do not overlap. In paired tests over the same 436 patients,
+every difference is significant after Bonferroni correction. The VAE beats
+f-AnoGAN for 70\% of patients on average and for 66--70\% within each
+individual seed, so the result does not depend on a lucky run. The two models'
+per-subject scores are strongly correlated ($r=0.93$, \cref{fig:paired}): they
+succeed and fail on largely the same patients, with the VAE ahead on most.
 
 \begin{table}[t]
 \caption{Paired comparisons of seed-averaged subject Dice on 436 test patients.
 $\Delta$: mean difference (A $-$ B). ``A better'': share of patients where A has
-higher Dice. $p$: two-sided Wilcoxon signed-rank, Bonferroni-adjusted for six
-comparisons.}
+higher Dice. $p$: two-sided Wilcoxon signed-rank test, Bonferroni-adjusted for
+six comparisons.}
 \label{tab:paired}
 \vskip 0.05in
 \centering
@@ -385,6 +430,59 @@ Baseline vs.\ AE        & $+0.051$ & 62\% & $3.1\cdot10^{-10}$ \\
 \end{tabular}
 \end{table}
 
+\begin{table}[t]
+\caption{Subject Dice of each training run at $128\times128$ (seeds 42--44) and
+of our earlier single-seed $64\times64$ run. Gap: largest difference, over the
+three seeds, between the Dice the threshold achieves on the 48 MSD validation
+patients and the global Dice on the 436 test patients. Last row: share of
+patients for which the VAE beats f-AnoGAN within the same seed.}
+\label{tab:seeds}
+\vskip 0.05in
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccc}
+\toprule
+ & \multicolumn{3}{c}{$128\times128$} & $64\times64$ & val--test \\
+Model & s42 & s43 & s44 & s42 & gap \\
+\midrule
+AE       & $0.326$ & $0.327$ & $0.307$ & $0.380$ & $0.019$ \\
+VAE      & $0.447$ & $0.451$ & $0.466$ & $0.514$ & $0.014$ \\
+f-AnoGAN & $0.414$ & $0.410$ & $0.430$ & $0.474$ & $0.013$ \\
+\midrule
+VAE $>$ f-AnoGAN & 66\% & 70\% & 70\% & 69\% & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{The validation threshold transfers to the test set.} For every run the
+global Dice on the 436 test patients is within $0.02$ of the Dice the threshold
+achieved on the 48 validation patients (\cref{tab:seeds}), so selecting $\tau$
+on a small labelled subset is enough. The thresholds themselves are stable
+across seeds (VAE $0.127$--$0.134$, f-AnoGAN $0.144$--$0.164$).
+
+\textbf{Training converged consistently} (\cref{fig:curves}). Healthy validation
+MSE curves of the three seeds nearly coincide for every model. The AE reaches by
+far the lowest healthy reconstruction error ($2.8\cdot10^{-3}$), ahead of the VAE
+($4.5\cdot10^{-3}$) and f-AnoGAN ($6.6$--$6.8\cdot10^{-3}$). The f-AnoGAN
+Wasserstein estimate falls steadily from about 95 to 2.5--2.7 in every seed. The
+VAE's best checkpoints come at epochs 97--100, the AE's at 34--45 and f-AnoGAN's
+at encoder epochs 44--47.
+
+\textbf{Consistency across resolutions.} The ranking VAE $>$ f-AnoGAN $>$
+intensity baseline $>$ AE is the same in our single-seed $64\times64$
+experiments (\cref{tab:seeds}), where subject Dice was $0.514$, $0.474$, $0.394$
+and $0.380$; absolute scores are slightly lower at $128\times128$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/final_curves.pdf}
+\caption{Left: reconstruction error on healthy IXI validation slices (line: mean
+of three seeds; band: min--max). Right: the f-AnoGAN critic's Wasserstein
+estimate during GAN training, one line per seed.}
+\label{fig:curves}
+\end{figure}
+
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figures/final_paired.pdf}
@@ -393,15 +491,113 @@ by tumor size. Points below the dashed line (70\% of subjects) favor the VAE.}
 \label{fig:paired}
 \end{figure}
 
+\subsection{Ablations}
+\label{sec:ablation}
+
+\textbf{Removing the KL term.} The AE is the VAE without the KL term and without
+latent sampling; everything else is identical. Removing the prior lowers
+healthy reconstruction error by 39\% ($4.5\to2.8\cdot10^{-3}$) but drops subject
+Dice from $0.455$ to $0.320$ and pixel AUROC from $0.847$ to $0.731$, and raises
+healthy FPR from $5.3\%$ to $7.4\%$. The VAE is better than the AE for 94\% of
+patients (\cref{tab:paired}). Better reconstruction of healthy anatomy therefore
+does not translate into better detection; the constraint that the prior places
+on what the decoder can draw does.
+
+\textbf{Anomaly-map post-processing.} We varied each setting of
+\cref{eq:map} in turn and re-chose the threshold on validation each time
+(\cref{tab:ablation}, \cref{fig:ablation}). Because this re-scores existing
+models, we ran it on our $64\times64$ models, whose checkpoints are stored with
+the code. Three findings stand out. (i)~\emph{The ranking VAE $>$ f-AnoGAN
+$>$ AE holds under every setting}, so our conclusions do not hinge on a
+particular post-processing choice. (ii)~\emph{Each component of \cref{eq:map}
+helps.} Scoring the absolute instead of the positive residual lowers Dice for
+every model (VAE $0.514\to0.484$, f-AnoGAN $0.474\to0.435$) and doubles
+f-AnoGAN's healthy FPR ($1.3\%\to2.6\%$), because dark mismatches at sulci and
+tissue borders are then counted, which confirms (A3). Removing smoothing or
+mask erosion also lowers Dice for every model; without smoothing the VAE's
+healthy FPR rises from $1.2\%$ to $4.4\%$. (iii)~\emph{Stronger smoothing helps
+further.} With $\sigma=2$ every method improves (VAE $0.552$, f-AnoGAN $0.531$)
+and healthy FPR falls to about $0.3\%$ for both generative models, while the
+ranking is unchanged. The AE gains most from smoothing and erosion, which
+suppress its scattered edge residuals, and then overtakes the intensity rule;
+the generative models stay well ahead of it. Our reported $128\times128$ results
+use the settings fixed in advance ($\sigma=1$), so they are, if anything,
+conservative.
+
+\textbf{Threshold sensitivity.} Scaling the validation threshold by
+$0.8$--$1.25$ changes VAE and f-AnoGAN subject Dice by at most $0.03$
+(\cref{fig:ablation}, right), so the detectors do not depend on a knife-edge
+threshold. The intensity rule is far more sensitive (Dice $0.39\to0.27$ at
+$1.25\times$), because intensity alone separates tumor from CSF only in a narrow
+band. The threshold that would maximize global Dice on the test set itself
+gives the same Dice as the validation threshold to three decimals for every
+model ($0.566$ for the VAE, $0.517$ for f-AnoGAN), confirming that 48 labelled
+validation subjects suffice to calibrate it.
+
+\begin{table}[t]
+\caption{Post-processing ablation ($64\times64$, seed 42): subject Dice on MSD
+test when one anomaly-map setting is changed from the main setting (positive
+residual, $\sigma=1$, erosion 2\,px). The threshold is re-chosen on validation
+for every row.}
+\label{tab:ablation}
+\vskip 0.05in
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc}
+\toprule
+Setting & Intensity & AE & VAE & f-AnoGAN \\
+\midrule
+Main setting           &$0.394$ & $0.380$ & $\mathbf{0.514}$ & $0.474$ \\
+Absolute residual      & $0.394$ & $0.334$ & $\mathbf{0.484}$ & $0.435$ \\
+No smoothing ($\sigma{=}0$) & $0.378$ & $0.304$ & $\mathbf{0.464}$ & $0.400$ \\
+More smoothing ($\sigma{=}2$) & $0.410$ & $0.464$ & $\mathbf{0.552}$ & $0.531$ \\
+No erosion             & $0.379$ & $0.341$ & $\mathbf{0.488}$ & $0.439$ \\
+Erosion 4\,px          & $0.396$ & $0.408$ & $\mathbf{0.517}$ & $0.495$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/final_ablation.pdf}
+\caption{Left: subject Dice when one post-processing setting is changed
+($64\times64$ models, threshold re-chosen on validation each time). Right:
+subject Dice when the validation-chosen threshold is scaled by a factor
+(dotted line: the chosen threshold).}
+\label{fig:ablation}
+\end{figure*}
+
+\subsection{Error analysis}
+\label{sec:errors}
+
 \textbf{Tumor size drives difficulty} (\cref{fig:size}). Splitting test subjects
 into thirds by tumor size, VAE Dice rises from $0.29$ (small) to $0.50$
 (medium) and $0.58$ (large), and every method follows this pattern. The VAE
 leads in all three groups, and f-AnoGAN is second for small and medium tumors.
-Near-complete
-misses (Dice $<0.2$) are rarest for the VAE (12.2\% of subjects), followed by
-f-AnoGAN (14.2\%), the AE (17.9\%) and the intensity baseline (29.1\%). The
-baseline is competitive only on large tumors ($0.55$, between the VAE's $0.58$
-and f-AnoGAN's $0.53$), where a bright region dominates the slice.
+The intensity baseline is competitive only on large tumors ($0.55$, between the
+VAE's $0.58$ and f-AnoGAN's $0.53$), where a bright region dominates the slice;
+on small tumors both generative models improve on it by about $0.1$ Dice.
+
+\textbf{Distribution of outcomes} (\cref{fig:ecdf}). The VAE's Dice distribution
+lies to the right of every other method over most of its range (median $0.48$,
+vs.\ $0.44$ for f-AnoGAN, $0.37$ for the baseline and $0.34$ for the AE).
+Near-complete misses (Dice $<0.2$) are rarest for the VAE (12.2\% of
+subjects), followed by f-AnoGAN (14.2\%), the AE (17.9\%) and the intensity
+baseline (29.1\%). The baseline's distribution is the widest: it is good on
+large tumors and fails on a large share of small ones.
+
+\textbf{Failure modes} (\cref{fig:examples}). We see three recurring patterns.
+(1)~\emph{Ventricles and CSF.} Cerebrospinal fluid is as bright as tumor on T2,
+and reconstructions place ventricle boundaries slightly differently from the
+input, so every model responds there; this is the main source of false
+positives inside the brain. (2)~\emph{Small tumors} produce weak residuals that
+fall below a threshold tuned on all pixels, which dominates the small-tumor
+tertile. (3)~\emph{Global contrast differences.} A few MSD scans are brighter
+overall than the IXI training data; f-AnoGAN then flags large areas, while the
+VAE's blurrier reconstruction partly absorbs the shift and covers only part of
+the tumor. The AE's characteristic error is different: it reconstructs the tumor
+itself, leaving scattered residuals along folds.
 
 \begin{figure}[t]
 \centering
@@ -412,75 +608,83 @@ error.}
 \label{fig:size}
 \end{figure}
 
-\textbf{Post-processing matters.} Replacing the positive residual by the
-absolute residual lowers subject Dice for every model (VAE $0.455\to0.395$,
-f-AnoGAN $0.418\to0.363$, AE $0.320\to0.311$), because dark mismatches at sulci
-and tissue borders are then counted as anomalies. The model ranking is the same
-under both scorings, so the comparison does not hinge on this choice.
-
-\textbf{Consistency with our midway results.} The same ranking (VAE $>$
-f-AnoGAN $>$ intensity baseline $>$ AE) held in our single-seed $64\times64$
-experiments, where subject Dice was $0.514$, $0.474$, $0.394$ and $0.380$. The
-final three-seed $128\times128$ study confirms this ordering with significance
-tests, at slightly lower absolute scores.
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/final_ecdf.pdf}
+\caption{Cumulative distribution of seed-averaged subject Dice over the 436 test
+patients. Curves further right are better; the dotted line marks Dice $=0.2$.}
+\label{fig:ecdf}
+\end{figure}
 
 %=============================================================================
 \section{Discussion}
 \label{sec:discussion}
 %=============================================================================
 
-\textbf{Reconstruction accuracy is not the goal.} The AE rebuilds healthy brains
-most accurately yet detects tumors worst. Its objective only rewards copying,
-and a network that copies healthy slices well also copies a bright tumor
-reasonably well, so the tumor leaves only a weak residual (\cref{fig:examples}),
-violating (A2). The VAE and f-AnoGAN constrain their outputs in two different
-ways, through a latent prior or through a generator that was trained only to
-produce realistic healthy anatomy, and both clearly outperform the AE. What makes
-a reconstruction model a good anomaly detector is that it \emph{cannot} draw
-what it has not seen.
+\textbf{Reconstruction accuracy is not the goal.} The KL ablation gives the
+clearest result of the project. The AE rebuilds healthy brains most accurately
+yet detects tumors worst, because a network trained only to copy healthy slices
+also copies a bright tumor reasonably well, violating (A2). The VAE and f-AnoGAN
+constrain their outputs in two different ways, through a latent prior or through
+a generator trained only to produce realistic healthy anatomy, and both clearly
+outperform the AE. A good reconstruction-based detector is one that
+\emph{cannot} draw what it has not seen.
 
 \textbf{VAE vs.\ GAN: coverage vs.\ conservativeness.} The VAE's blur is usually
 described as a weakness, but here it helps: a smooth reconstruction removes the
 tumor and leaves one compact residual. f-AnoGAN's sharper reconstructions
 produce fewer false positives on healthy brains, but its encoder must find a
 code for every slice in a frozen generator, and imperfect matches at folds
-produce scattered responses that cost overlap with the tumor. In practice the
-VAE is the better choice for outlining tumors, while f-AnoGAN is the more
-conservative detector, with the lowest healthy FPR and the best separation of
-tumor slices from healthy subjects. The VAE is also simpler to train: one
-objective and about a third of f-AnoGAN's training time.
+produce scattered responses that cost overlap with the tumor. For outlining
+tumors the VAE is the better choice; f-AnoGAN is the more conservative detector,
+with the lowest healthy FPR and the best separation of tumor slices from healthy
+subjects. The VAE is also simpler and more reproducible: one objective, about a
+third of f-AnoGAN's training time, and the most reproducible results across
+seeds: its healthy FPR varies by $0.08$ percentage points (f-AnoGAN: $1.05$), and
+the median seed-to-seed sd of a patient's Dice is $0.010$ (f-AnoGAN: $0.025$).
 
 \textbf{Deep models vs.\ a simple intensity rule.} \citet{meissen2021challenging}
 found that thresholding FLAIR intensity can match deep anomaly detectors. On T2,
 where ventricles and cerebrospinal fluid are as bright as tumors, both generative
 models beat this rule by a clear and significant margin, with the largest gains
 on small tumors. Learning healthy anatomy therefore adds real value over
-intensity alone. All models still respond to the ventricles, which marks the
-part of healthy anatomy that is hardest to separate from tumor on T2.
+intensity alone on this sequence.
 
-\textbf{Context.} Supervised segmentation trained on expert labels reaches
-whole-tumor Dice of roughly 0.8 or higher on BraTS data~\cite{menze2015brats},
-so unsupervised detection is not a replacement for it. Its value lies in needing
-no tumor labels at all and in flagging regions for a radiologist to review,
-including abnormalities that a supervised model was never shown. Extending the
-comparison to 3D models, other MRI sequences and other pathologies is beyond the
-scope of this project.
+\textbf{Limitations and scope.} Our study focuses on 2D slices of one MRI
+sequence (T2), one tumor type (glioma) and one test dataset, and evaluates the
+whole-tumor region. Supervised segmentation trained on expert labels reaches
+whole-tumor Dice of roughly 0.8 or higher on BraTS data~\cite{menze2015brats};
+unsupervised detection is not a replacement for it but a complement that needs
+no tumor labels at all. Extending the comparison to 3D models, other sequences,
+tumor sub-regions and other pathologies, and tuning the VAE's KL weight and
+latent size, are beyond the scope of this project.
+
+\textbf{Broader impact.} Methods that learn only from healthy scans could make
+screening support available where expert labels are scarce, and could flag rare
+abnormalities that no labelled dataset covers. The same property calls for care
+in deployment. A detector that flags ``anything unusual'' will also flag normal
+variation it has not seen, such as differences in age, scanner or acquisition,
+and our healthy training data come from a limited population. Any clinical use
+would therefore need a radiologist in the loop, validation on local data, and
+monitoring for groups on which false alarms or misses are more frequent. Both
+datasets are public and de-identified, and we follow their CC BY-SA licenses.
 
 %=============================================================================
-\section{Conclusion}
+\section{Conclusions}
 %=============================================================================
 
 We compared a VAE and f-AnoGAN for unsupervised brain-tumor detection under one
-shared pipeline on public data, with three training seeds per model and paired
-statistical tests. Both generative models localize tumors without ever seeing
-one, and both beat an intensity baseline and a plain autoencoder. The VAE is the
-most accurate detector (subject Dice $0.455$, better than f-AnoGAN for 70\% of
-patients), while f-AnoGAN raises the fewest false alarms on healthy brains. The
-plain AE shows that the key ingredient is a model restricted to healthy
-anatomy, not accurate reconstruction. Natural next steps are tuning the VAE's KL
-weight and latent size to trade blur against false alarms, scoring tumor
-sub-regions separately, and adding diffusion models~\cite{pinaya2022diffusion}
-to the same benchmark. Code, preprocessing, results and figures are public at
+shared pipeline on public data, with three training seeds per model, paired
+statistical tests, ablations and an error analysis. Both generative models
+localize tumors without ever seeing one and beat an intensity baseline and a
+plain autoencoder. The VAE is the most accurate detector (subject Dice $0.455$,
+better than f-AnoGAN for 70\% of patients in every seed), while f-AnoGAN raises
+the fewest false alarms on healthy brains. Removing the VAE's KL term produces
+the best reconstructions and the worst detector, showing that the key
+ingredient is a model restricted to healthy anatomy. Natural next steps are
+tuning the KL weight and latent size, scoring tumor sub-regions, and adding
+diffusion models~\cite{pinaya2022diffusion} to the same benchmark. Code,
+preprocessing, results and figures are public at
 \url{https://github.com/AbhijeetBeedikar/vae-vs-gan-brain-tumor-detection}.
 
 \clearpage
