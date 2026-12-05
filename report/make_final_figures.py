@@ -11,6 +11,10 @@ Figures:
                         f-AnoGAN Wasserstein estimate for each seed
     final_size.pdf      seed-averaged Dice per subject, grouped by tumour size
     final_paired.pdf    per-subject Dice, VAE vs. f-AnoGAN (seed-averaged)
+    final_ecdf.pdf      cumulative distribution of seed-averaged subject Dice
+    final_diag.pdf      healthy reconstruction error vs. subject Dice for every run, plus
+                        64x64 pixel precision-recall curves (from results/ablation_64)
+    final_ablation.pdf  post-processing ablation with 95% bootstrap intervals (64x64)
 
 It also prints the numbers that the report text quotes for these analyses.
 """
@@ -26,6 +30,7 @@ import matplotlib
 matplotlib.use("Agg")  # no display needed
 import matplotlib.pyplot as plt
 import numpy as np
+from scipy.stats import wilcoxon
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "results" / "final_128"
@@ -131,8 +136,15 @@ def seed_averaged_dice() -> tuple[list[str], np.ndarray, dict[str, np.ndarray]]:
     return subjects, np.array([size[x] for x in subjects]), per
 
 
+def bootstrap_ci(values: np.ndarray, n_boot: int = 10_000, seed: int = 0) -> tuple[float, float]:
+    """95% percentile bootstrap interval for the mean, resampling subjects (as in aggregate_seeds.py)."""
+    rng = np.random.default_rng(seed)
+    means = values[rng.integers(0, len(values), size=(n_boot, len(values)))].mean(axis=1)
+    return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
+
+
 def size_figure(subjects, size, per) -> None:
-    """Mean seed-averaged Dice (± standard error) in three equal-count groups of tumour size."""
+    """Mean seed-averaged Dice (95% bootstrap interval) in three equal-count groups of tumour size."""
     cuts = np.quantile(size, [1 / 3, 2 / 3])
     group = np.digitize(size, cuts)  # 0 = small, 1 = medium, 2 = large
     labels = ["small", "medium", "large"]
@@ -142,11 +154,17 @@ def size_figure(subjects, size, per) -> None:
     width = 0.2
     for m, name in enumerate(MODELS.values()):
         dice = per[name]
-        means = [dice[group == g].mean() for g in range(3)]
-        sems = [dice[group == g].std(ddof=1) / np.sqrt((group == g).sum()) for g in range(3)]
+        means = np.array([dice[group == g].mean() for g in range(3)])
+        cis = np.array([bootstrap_ci(dice[group == g]) for g in range(3)])
         x = np.arange(3) + (m - 1.5) * width
-        ax.bar(x, means, width, yerr=sems, color=COLORS[name], label=name, error_kw={"lw": 0.6, "capsize": 1.5})
-        print(f"{name:9s} Dice small/medium/large = " + " / ".join(f"{v:.3f}" for v in means))
+        ax.bar(x, means, width, yerr=np.abs(cis.T - means), color=COLORS[name], label=name,
+               error_kw={"lw": 0.6, "capsize": 1.5})
+        print(f"{name:9s} Dice small/medium/large = " + " / ".join(
+            f"{v:.3f} [{lo:.3f}, {hi:.3f}]" for v, (lo, hi) in zip(means, cis)))
+    for g, l in enumerate(labels):  # VAE vs. f-AnoGAN within each size group, Bonferroni over 3 groups
+        a, b = per["VAE"][group == g], per["f-AnoGAN"][group == g]
+        print(f"VAE - f-AnoGAN, {l}: {np.mean(a - b):+.3f}, VAE better {np.mean(a > b):.0%}, "
+              f"p_bonf = {min(1.0, 3 * wilcoxon(a, b).pvalue):.1e}")
     ax.set_xticks(range(3), [f"{l} (n={(group == g).sum()})" for g, l in enumerate(labels)])
     ax.set_ylabel("Dice (subject mean)")
     ax.set_ylim(0, 0.8)
@@ -195,6 +213,35 @@ def ecdf_figure(subjects, size, per) -> None:
 ABLATION = ROOT / "results" / "ablation_64"
 
 
+def diagnostics_figure() -> None:
+    """Left: best healthy validation MSE vs. subject Dice for every 128x128 run.
+    Right: pixel precision-recall curves on MSD test (64x64 models, main setting)."""
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(3.3, 1.55))
+    for key, name in MODELS.items():
+        if key == "intensity":
+            continue
+        mse, dsc = [], []
+        for d in run_dirs(key):
+            hist = json.load(open(d / "history.json", encoding="utf-8"))
+            mse.append(min(h["val_mse"] for h in hist if "val_mse" in h))
+            dsc.append(json.load(open(d / "metrics.json", encoding="utf-8"))["positive"]["dice_subject_mean"])
+        a1.scatter(1e3 * np.array(mse), dsc, s=9, color=COLORS[name], label=name, lw=0)
+        print(f"{name:9s} healthy val MSE x1e3 = {1e3 * np.mean(mse):.2f}, subject Dice = {np.mean(dsc):.3f}")
+    a1.set_xlabel("healthy val. MSE (×10$^{-3}$)")
+    a1.set_ylabel("subject Dice")
+    a1.set_xlim(2, 7.5), a1.set_ylim(0.28, 0.5)
+    a1.legend(frameon=False, loc="upper left", handletextpad=0.1, borderaxespad=0.1)
+    curves = np.load(ABLATION / "pr_curves.npz")
+    for key, name in MODELS.items():
+        a2.plot(curves[f"{key}_recall"], curves[f"{key}_precision"], color=COLORS[name], lw=1)
+    a2.set_xlabel("recall")
+    a2.set_ylabel("precision (64×64)")
+    a2.set_xlim(0, 1), a2.set_ylim(0, 1)
+    fig.tight_layout(pad=0.3, w_pad=0.8)
+    fig.savefig(OUT / "final_diag.pdf")
+    plt.close(fig)
+
+
 def ablation_figure() -> None:
     """Left: subject Dice for each one-at-a-time post-processing change (64x64 models).
     Right: test Dice when the validation threshold is scaled."""
@@ -206,12 +253,14 @@ def ablation_figure() -> None:
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(6.9, 1.7), gridspec_kw={"width_ratios": [1.6, 1]})
     width = 0.2
     for m, (key, name) in enumerate(MODELS.items()):
-        vals = []
+        vals, err = [], []
         for res, sig, ero, _ in variants:
             r = [x for x in pp if x["model"] == key and x["residual"] == res
                  and float(x["sigma"]) == float(sig) and int(x["erosion"]) == int(ero)][0]
             vals.append(float(r["dice_subject"]))
-        a1.bar(np.arange(len(variants)) + (m - 1.5) * width, vals, width, color=COLORS[name], label=name)
+            err.append((float(r["dice_subject"]) - float(r["ci_low"]), float(r["ci_high"]) - float(r["dice_subject"])))
+        a1.bar(np.arange(len(variants)) + (m - 1.5) * width, vals, width, yerr=np.array(err).T,
+               color=COLORS[name], label=name, error_kw={"lw": 0.5, "capsize": 1})
     a1.set_xticks(range(len(variants)), [v[3] for v in variants])
     a1.set_ylabel("subject Dice (64×64)")
     a1.set_ylim(0, 0.6)
@@ -242,4 +291,5 @@ if __name__ == "__main__":
     ecdf_figure(*data)
     if (ABLATION / "postprocess.csv").exists():
         ablation_figure()
+        diagnostics_figure()
     print(f"figures written to {OUT}")
