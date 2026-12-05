@@ -650,7 +650,21 @@ models beat this rule by a clear and significant margin, with the largest gains
 on small tumors. Learning healthy anatomy therefore adds real value over
 intensity alone on this sequence.
 
-\textbf{Limitations and scope.} Our study focuses on 2D slices of one MRI
+\textbf{Limitations and scope.} Several limitations come from the public data
+and resources available to us. (i)~No public dataset offers healthy scans from
+the same scanners and protocol as the tumor scans, so the healthy (IXI) and
+tumor (MSD) images differ in acquisition and preprocessing; registration and
+intensity normalization reduce this shift but cannot remove it, and what remains
+appears as the global-contrast false positives in \cref{sec:errors}. (ii)~MSD
+withholds the labels of its official test set, so our validation and test
+patients both come from the labelled MSD training release, and its expert labels
+were drawn on all four MRI sequences and vary between raters~\cite{menze2015brats},
+so tumor borders seen on T2 alone need not match them exactly. (iii)~IXI subjects
+are described as healthy volunteers, but the dataset ships no radiology reports
+that would rule out incidental findings, and all scans come from three hospitals
+in one city. (iv)~With free cloud GPUs
+(one T4, limited session time), we trained at $128\times128$ with three seeds per
+model. Within these constraints, our study focuses on 2D slices of one MRI
 sequence (T2), one tumor type (glioma) and one test dataset, and evaluates the
 whole-tumor region. Supervised segmentation trained on expert labels reaches
 whole-tumor Dice of roughly 0.8 or higher on BraTS data~\cite{menze2015brats};
